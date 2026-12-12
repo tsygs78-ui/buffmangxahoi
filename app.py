@@ -58,7 +58,9 @@ def init_db():
       id INTEGER PRIMARY KEY, platform TEXT NOT NULL, name TEXT NOT NULL,
       description TEXT DEFAULT '', price INTEGER NOT NULL DEFAULT 0,
       min_qty INTEGER NOT NULL DEFAULT 1, max_qty INTEGER NOT NULL DEFAULT 10000,
-      active INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'manual'
+      active INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'manual',
+      cost_price INTEGER NOT NULL DEFAULT 0, provider_service_code TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'general'
     );
     CREATE TABLE IF NOT EXISTS orders(
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
@@ -103,7 +105,22 @@ def init_db():
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
       amount INTEGER NOT NULL, kind TEXT NOT NULL, memo TEXT NOT NULL, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS telegram_keyword_requests(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      keyword TEXT NOT NULL, target_url TEXT NOT NULL, description TEXT DEFAULT '',
+      quoted_price INTEGER NOT NULL DEFAULT 0, admin_note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+      quoted_at TEXT, accepted_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS supplier_payables(
+      id INTEGER PRIMARY KEY, provider_id INTEGER REFERENCES api_providers(id),
+      reference TEXT NOT NULL, amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'unpaid',
+      due_date TEXT DEFAULT '', paid_at TEXT DEFAULT '', note TEXT DEFAULT '', created_at TEXT NOT NULL
+    );
     """)
+    service_columns = {row[1] for row in c.execute("PRAGMA table_info(services)").fetchall()}
+    for col, definition in [("cost_price", "INTEGER NOT NULL DEFAULT 0"), ("provider_service_code", "TEXT NOT NULL DEFAULT ''"), ("category", "TEXT NOT NULL DEFAULT 'general'")]:
+        if col not in service_columns: c.execute(f"ALTER TABLE services ADD COLUMN {col} {definition}")
     user_columns = {row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
     if "phone" not in user_columns:
         c.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
@@ -327,6 +344,42 @@ def app_web():
     rows=conn().execute("SELECT * FROM app_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
     return render_template("app_web.html",requests=rows)
 
+@app.route("/telegram-keywords", methods=["GET", "POST"])
+@login_required
+def telegram_keywords():
+    c=conn()
+    if request.method == "POST":
+        keyword=request.form.get("keyword", "").strip()[:120]
+        target=request.form.get("target_url", "").strip()[:500]
+        description=request.form.get("description", "").strip()[:1000]
+        if len(keyword)<2 or not target.startswith(("https://", "http://")):
+            flash("Nhập từ khóa và liên kết Telegram hợp lệ.", "error")
+        else:
+            c.execute("INSERT INTO telegram_keyword_requests(user_id,keyword,target_url,description,created_at) VALUES(?,?,?,?,?)", (session["uid"],keyword,target,description,datetime.utcnow().isoformat()))
+            c.commit(); flash("Đã gửi từ khóa. Admin sẽ xem xét và gửi báo giá; chưa trừ số dư.", "success")
+            return redirect(url_for("telegram_keywords"))
+    rows=c.execute("SELECT * FROM telegram_keyword_requests WHERE user_id=? ORDER BY id DESC",(session["uid"],)).fetchall()
+    return render_template("telegram_keywords.html", requests=rows)
+
+@app.route("/telegram-keywords/<int:rid>/accept", methods=["POST"])
+@login_required
+def accept_keyword_quote(rid):
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    r=c.execute("SELECT * FROM telegram_keyword_requests WHERE id=? AND user_id=?",(rid,session["uid"])).fetchone()
+    if not r or r["status"]!="quoted":
+        c.rollback(); flash("Báo giá không còn hiệu lực.", "error")
+    else:
+        u=c.execute("SELECT balance FROM users WHERE id=?",(session["uid"],)).fetchone()
+        if u["balance"]<r["quoted_price"]:
+            c.rollback(); flash("Số dư không đủ. Hãy nạp tiền trước khi xác nhận báo giá.", "error")
+        else:
+            now=datetime.utcnow().isoformat()
+            c.execute("UPDATE users SET balance=balance-? WHERE id=?",(r["quoted_price"],session["uid"]))
+            c.execute("UPDATE telegram_keyword_requests SET status='accepted',accepted_at=? WHERE id=? AND status='quoted'",(now,rid))
+            c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",(session["uid"],-r["quoted_price"],"keyword_order",f"Xác nhận báo giá từ khóa Telegram #{rid}",now))
+            c.commit(); flash("Đã xác nhận báo giá và trừ số dư. Admin sẽ triển khai theo phạm vi đã thống nhất.", "success")
+    return redirect(url_for("telegram_keywords"))
+
 @app.route("/account")
 @login_required
 def account():
@@ -350,7 +403,7 @@ def order():
     sid=request.form.get("service_id",type=int); qty=request.form.get("quantity",type=int)
     target=request.form.get("target","").strip()
     s=conn().execute("SELECT * FROM services WHERE id=? AND active=1",(sid,)).fetchone() if sid else None
-    if not s or not target or not qty or qty<s["min_qty"] or qty>s["max_qty"]:
+    if not s or not target.startswith(("https://", "http://")) or not qty or qty<s["min_qty"] or qty>s["max_qty"]:
         flash("Thông tin đơn chưa hợp lệ.", "error"); return redirect(request.referrer or url_for("home"))
     total=s["price"]*qty
     c=conn(); c.execute("BEGIN IMMEDIATE")
@@ -403,6 +456,8 @@ def admin():
     services=c.execute("SELECT * FROM services ORDER BY platform,id DESC").fetchall()
     promotions=c.execute("SELECT p.*,u.username FROM promotion_requests p JOIN users u ON u.id=p.user_id ORDER BY CASE WHEN p.status='pending' THEN 0 ELSE 1 END,p.id DESC LIMIT 150").fetchall()
     app_requests=c.execute("SELECT a.*,u.username FROM app_requests a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100").fetchall()
+    keyword_requests=c.execute("SELECT k.*,u.username FROM telegram_keyword_requests k JOIN users u ON u.id=k.user_id ORDER BY CASE WHEN k.status='pending' THEN 0 ELSE 1 END,k.id DESC LIMIT 150").fetchall()
+    payables=c.execute("SELECT * FROM supplier_payables ORDER BY id DESC LIMIT 100").fetchall()
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
@@ -410,7 +465,7 @@ def admin():
     c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests)
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables)
 
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
@@ -423,14 +478,8 @@ def save_api_provider():
     api_style=request.form.get("api_style","custom")
     token=request.form.get("api_token","").strip()
     notes=request.form.get("notes","").strip()[:1000]
-    if not name or key not in PLATFORMS or not base_url.startswith("https://") or api_style not in ("official","custom"):
-        flash("Thông tin API không hợp lệ. URL phải dùng HTTPS.","error")
-        return redirect(url_for("admin")+"#api-integrations")
-    # HQLikes is an artificial-engagement SMM panel; do not store credentials or dispatch orders to it.
-    from urllib.parse import urlparse
-    api_host = (urlparse(base_url).hostname or "").lower()
-    if api_host == "hqlikes.com" or api_host.endswith(".hqlikes.com"):
-        flash("Không thể kết nối HQLikes để phân phối follow/like/comment/share hoặc thành viên ảo. Khu vực API chỉ dành cho dịch vụ quảng bá hợp lệ và API chính thức/được ủy quyền.", "error")
+    if not name or key not in PLATFORMS or not base_url.startswith("https://") or api_style not in ("official","custom") or "hqlikes.com" in base_url.lower():
+        flash("API chỉ nhận HTTPS và đối tác hợp lệ; không cấu hình HQLikes để phân phối tương tác nhân tạo.","error")
         return redirect(url_for("admin")+"#api-integrations")
     now=datetime.utcnow().isoformat(); c=conn()
     if pid:
@@ -462,6 +511,62 @@ def toggle_api_provider(pid):
         c.execute("UPDATE api_providers SET enabled=1-enabled,updated_at=? WHERE id=?",(datetime.utcnow().isoformat(),pid)); c.commit()
         flash("Đã cập nhật trạng thái kết nối.","success")
     return redirect(url_for("admin")+"#api-integrations")
+
+@app.route("/admin/telegram-keyword/<int:rid>/quote", methods=["POST"])
+@login_required
+@admin_required
+def admin_keyword_quote(rid):
+    price=request.form.get("quoted_price",type=int)
+    note=request.form.get("admin_note","").strip()[:500]
+    if price is None or price<0:
+        flash("Giá báo không hợp lệ.", "error")
+    else:
+        c=conn(); c.execute("UPDATE telegram_keyword_requests SET quoted_price=?,admin_note=?,status='quoted',quoted_at=? WHERE id=? AND status IN ('pending','quoted')",(price,note,datetime.utcnow().isoformat(),rid)); c.commit()
+        flash("Đã gửi báo giá. Khách cần tự xác nhận; chưa trừ tiền.", "success")
+    return redirect(url_for("admin")+"#keywords-panel")
+
+@app.route("/admin/telegram-keyword/<int:rid>/<action>", methods=["POST"])
+@login_required
+@admin_required
+def admin_keyword_status(rid, action):
+    if action not in ("processing", "completed", "reject"): return "Bad request", 400
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    r=c.execute("SELECT * FROM telegram_keyword_requests WHERE id=?",(rid,)).fetchone()
+    if not r or r["status"] not in ("accepted", "processing"):
+        c.rollback(); flash("Yêu cầu chưa được khách xác nhận hoặc đã xử lý.", "error")
+    elif action=="reject":
+        now=datetime.utcnow().isoformat()
+        c.execute("UPDATE telegram_keyword_requests SET status='rejected',admin_note=admin_note || ? WHERE id=?",(" | Admin từ chối sau xác nhận",rid))
+        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(r["quoted_price"],r["user_id"]))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",(r["user_id"],r["quoted_price"],"refund",f"Hoàn tiền báo giá Telegram #{rid}",now))
+        c.commit(); flash("Đã từ chối và hoàn lại số dư.", "success")
+    else:
+        c.execute("UPDATE telegram_keyword_requests SET status=? WHERE id=?",(action,rid)); c.commit()
+        flash("Đã cập nhật tiến độ yêu cầu Telegram.", "success")
+    return redirect(url_for("admin")+"#keywords-panel")
+
+@app.route("/admin/supplier-payable", methods=["POST"])
+@login_required
+@admin_required
+def add_supplier_payable():
+    reference=request.form.get("reference","").strip()[:120]
+    amount=request.form.get("amount",type=int)
+    due=request.form.get("due_date","").strip()[:20]
+    note=request.form.get("note","").strip()[:500]
+    if not reference or amount is None or amount<0:
+        flash("Vui lòng nhập mã đối soát và số tiền hợp lệ.", "error")
+    else:
+        conn().execute("INSERT INTO supplier_payables(reference,amount,due_date,note,created_at) VALUES(?,?,?,?,?)",(reference,amount,due,note,datetime.utcnow().isoformat())); conn().commit()
+        flash("Đã ghi nhận công nợ nội bộ; chưa phải xác nhận thanh toán từ nhà cung cấp.", "success")
+    return redirect(url_for("admin")+"#apis-panel")
+
+@app.route("/admin/supplier-payable/<int:pid>/paid", methods=["POST"])
+@login_required
+@admin_required
+def mark_supplier_paid(pid):
+    conn().execute("UPDATE supplier_payables SET status='paid',paid_at=? WHERE id=? AND status='unpaid'",(datetime.utcnow().isoformat(),pid)); conn().commit()
+    flash("Đã đánh dấu khoản công nợ là đã thanh toán.", "success")
+    return redirect(url_for("admin")+"#apis-panel")
 
 @app.route("/admin/promotion/<int:rid>/<action>", methods=["POST"])
 @login_required
@@ -536,14 +641,30 @@ def balance():
 @admin_required
 def add_service():
     key=request.form.get("platform"); name=request.form.get("name","").strip()
-    price=request.form.get("price",type=int); mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    price=request.form.get("price",type=int); cost=request.form.get("cost_price",type=int) or 0; mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    code=request.form.get("provider_service_code", "").strip()[:100]; category=request.form.get("category", "general").strip()[:60]
     if key not in PLATFORMS or not name or price is None or mn is None or mx is None or mn<1 or mx<mn:
         flash("Dữ liệu dịch vụ không hợp lệ.", "error")
     else:
-        conn().execute("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)",
-                       (key,name,request.form.get("description","")[:300],price,mn,mx))
+        conn().execute("INSERT INTO services(platform,name,description,price,min_qty,max_qty,cost_price,provider_service_code,category) VALUES(?,?,?,?,?,?,?,?,?)",
+                       (key,name,request.form.get("description","")[:300],price,mn,mx,cost,code,category))
         conn().commit(); flash("Đã thêm dịch vụ.", "success")
     return redirect(url_for("admin"))
+
+@app.route("/admin/service/<int:sid>/update",methods=["POST"])
+@login_required
+@admin_required
+def update_service(sid):
+    name=request.form.get("name","").strip()[:120]
+    price=request.form.get("price",type=int); cost=request.form.get("cost_price",type=int) or 0
+    mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    code=request.form.get("provider_service_code","").strip()[:100]
+    if not name or price is None or price<0 or cost<0 or mn is None or mx is None or mn<1 or mx<mn:
+        flash("Thông tin cập nhật dịch vụ không hợp lệ.", "error")
+    else:
+        c=conn(); c.execute("UPDATE services SET name=?,price=?,cost_price=?,min_qty=?,max_qty=?,provider_service_code=? WHERE id=?",(name,price,cost,mn,mx,code,sid)); c.commit()
+        flash("Đã cập nhật giá bán, giá vốn, giới hạn và mã dịch vụ.", "success")
+    return redirect(url_for("admin")+"#members-panel")
 
 @app.route("/admin/service/<int:sid>/toggle",methods=["POST"])
 @login_required
