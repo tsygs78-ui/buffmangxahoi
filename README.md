@@ -32,3 +32,11 @@ Supermetrics đã được kết nối trong ChatGPT, nhưng tài khoản Meta/I
 - Dùng HTTPS, sao lưu cơ sở dữ liệu và bật persistent storage.
 - Cấu hình OTP qua nhà cung cấp SMS trước khi bật chức năng đặt lại mật khẩu bằng điện thoại.
 - QR hết hạn là hết hạn yêu cầu trong hệ thống, không đảm bảo ngân hàng tự từ chối giao dịch; Admin phải đối soát nếu khách đã chuyển tiền.
+
+
+## V9 – cập nhật API và giao diện
+- Giao diện nội bộ nền trắng, đăng nhập/đăng ký giữ nền tối; 5 menu cố định phía dưới trên điện thoại.
+- Mức nạp tiền: tối thiểu 100.000đ, tối đa 10.000.000đ; QR yêu cầu hết hạn sau 10 phút và Admin phải đối soát thực nhận.
+- Trung tâm API lưu token đã mã hóa, nhưng chưa tự nhận là kết nối thật khi chưa có kiểm thử. Hệ thống chặn lưu cấu hình HQLikes do API này dùng để phân phối tương tác nhân tạo.
+- Không có API buff giả nào được tích hợp; đơn dịch vụ hiện là yêu cầu nội bộ chờ Admin xử lý. Các tích hợp API tiếp theo chỉ dành cho API chính thức/được ủy quyền như quảng cáo, quản lý nội dung và thống kê.
+- Quên mật khẩu OTP qua SMS chưa gửi được cho đến khi cấu hình nhà cung cấp SMS.

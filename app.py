@@ -426,6 +426,12 @@ def save_api_provider():
     if not name or key not in PLATFORMS or not base_url.startswith("https://") or api_style not in ("official","custom"):
         flash("Thông tin API không hợp lệ. URL phải dùng HTTPS.","error")
         return redirect(url_for("admin")+"#api-integrations")
+    # HQLikes is an artificial-engagement SMM panel; do not store credentials or dispatch orders to it.
+    from urllib.parse import urlparse
+    api_host = (urlparse(base_url).hostname or "").lower()
+    if api_host == "hqlikes.com" or api_host.endswith(".hqlikes.com"):
+        flash("Không thể kết nối HQLikes để phân phối follow/like/comment/share hoặc thành viên ảo. Khu vực API chỉ dành cho dịch vụ quảng bá hợp lệ và API chính thức/được ủy quyền.", "error")
+        return redirect(url_for("admin")+"#api-integrations")
     now=datetime.utcnow().isoformat(); c=conn()
     if pid:
         old=c.execute("SELECT * FROM api_providers WHERE id=?",(pid,)).fetchone()
