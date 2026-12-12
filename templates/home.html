@@ -1,37 +1,17 @@
 {% extends 'base.html' %}{% block content %}
-<section class="overview-hero">
-  <div class="overview-copy">
-    <p class="eyebrow">ON SOCIAL · WORKSPACE</p>
-    <h1>Xin chào, {{user.username}} <span class="wave">✦</span></h1>
-    <p>Chọn nền tảng để quản lý trang, nhóm, kênh, nội dung và hoạt động cộng đồng của bạn.</p>
-    <div class="home-wallet"><span>SỐ DƯ HIỆN TẠI</span><strong>{{"{:,.0f}".format(user.balance)}} <small>đ</small></strong><a href="{{url_for('deposit')}}">+ Nạp tiền</a></div>
-    <div class="overview-actions">
-      <a class="overview-btn overview-btn-primary" href="#platforms">Chọn nền tảng&nbsp; ↘</a>
-      <a class="overview-btn" href="{{url_for('campaign')}}">Tạo chiến dịch thật</a>
-    </div>
-  </div>
+<section class="home-topline">
+  <div><p class="eyebrow">ON SOCIAL PRO · TRUNG TÂM ĐIỀU KHIỂN</p><h1>Xin chào, {{user.username}} <span class="wave">✦</span></h1><p class="muted">Quản lý yêu cầu, chiến dịch và phát triển cộng đồng của bạn tại một nơi.</p></div>
+  <div class="home-wallet"><span>SỐ DƯ HIỆN TẠI</span><strong>{{"{:,.0f}".format(user.balance)}} <small>đ</small></strong><a href="{{url_for('deposit')}}">＋ Nạp tiền</a></div>
 </section>
-<section class="overview-section" id="platforms">
-  <div class="overview-section-head">
-    <div><p class="eyebrow">YOUR SOCIAL WORKSPACE</p><h2>Chọn nền tảng</h2><p class="muted">Mỗi nền tảng có khu vực chức năng riêng. Chọn để xem dịch vụ và gửi yêu cầu.</p></div>
-    <span class="overview-chip">04 NỀN TẢNG</span>
-  </div>
-  <div class="platform-grid overview-platform-grid">
-    {% for key,info in platforms.items() %}
-    <a class="platform-card {{info[2]}}" href="{{url_for('platform',key=key)}}">
-      <div class="platform-top"><span class="platform-icon">{{info[1]}}</span><span class="arrow">↗</span></div>
-      <h3>{{info[0]}}</h3>
-      <p>Quản lý trang, nhóm, kênh, nội dung, bình luận và phân tích tương tác hợp lệ.</p>
-      <div class="card-bottom">Mở danh mục chức năng <b>→</b></div>
-    </a>
-    {% endfor %}
-  </div>
+<section class="telegram-feature">
+  <div class="telegram-feature-head"><div class="telegram-feature-icon">TG</div><div><p class="eyebrow">DỊCH VỤ TELEGRAM</p><h2>Top từ khóa Telegram</h2><p>Gửi từ khóa và liên kết Telegram. Admin xem xét, gửi báo giá để bạn xác nhận trước khi thanh toán.</p></div></div>
+  <a class="telegram-feature-button" href="{{url_for('telegram_keywords')}}">＋ Tạo yêu cầu báo giá <span>→</span></a>
+  <div class="telegram-steps"><span>01 · Gửi từ khóa</span><span>02 · Admin báo giá</span><span>03 · Bạn xác nhận</span><span>04 · Triển khai</span></div>
 </section>
-<section class="overview-section">
-  <div class="overview-section-head"><div><p class="eyebrow">RECENT REQUESTS</p><h2>Yêu cầu gần đây</h2><p class="muted">Các yêu cầu mới nhất của bạn.</p></div><span class="overview-chip">{{recent|length}} BẢN GHI</span></div>
-  <div class="table-card overview-table"><div class="table-scroll"><table><thead><tr><th>Mã yêu cầu</th><th>Nền tảng</th><th>Dịch vụ</th><th>Tổng tiền</th><th>Trạng thái</th></tr></thead><tbody>
-  {% for o in recent %}<tr><td><strong>#{{o.id}}</strong></td><td>{{platforms[o.platform][0]}}</td><td>{{o.service_name}}</td><td>{{"{:,.0f}".format(o.total)}} đ</td><td><span class="pill {{o.status}}">{{o.status}}</span></td></tr>{% else %}<tr><td colspan="5" class="empty">Chưa có yêu cầu. Chọn một nền tảng để bắt đầu.</td></tr>{% endfor %}
-  </tbody></table></div></div>
+<section class="home-shortcuts">
+  <a class="home-shortcut" href="{{url_for('buff')}}"><span class="shortcut-icon">✦</span><span><b>Danh mục BUFF</b><small>Theo dõi và tương tác cộng đồng thật</small></span><strong>→</strong></a>
+  <a class="home-shortcut" href="{{url_for('campaign')}}"><span class="shortcut-icon">↗</span><span><b>Quảng cáo</b><small>Gửi yêu cầu chiến dịch và nhận tư vấn</small></span><strong>→</strong></a>
+  <a class="home-shortcut" href="{{url_for('app_web')}}"><span class="shortcut-icon">▣</span><span><b>App / Website</b><small>Yêu cầu thiết kế và phát triển</small></span><strong>→</strong></a>
 </section>
-<section class="overview-help"><div class="help-mark">?</div><div><b>Cần hỗ trợ?</b><p>Nếu có vấn đề với trang, nhóm, kênh hoặc yêu cầu dịch vụ, hãy liên hệ bộ phận quản trị.</p></div><a href="{{url_for('deposit')}}">Nạp tiền&nbsp; →</a></section>
-<section class="overview-help"><div class="help-mark">TG</div><div><b>Top từ khóa Telegram</b><p>Gửi từ khóa và liên kết để Admin xem xét, báo giá. Bạn chỉ thanh toán sau khi xác nhận.</p></div><a href="{{url_for('telegram_keywords')}}">Tạo yêu cầu →</a></section>{% endblock %}
+<section class="overview-help home-support"><div class="help-mark">?</div><div><b>Cần hỗ trợ?</b><p>Liên hệ quản trị viên để được tư vấn dịch vụ, báo giá và tiến độ xử lý.</p></div><a href="{{url_for('account')}}">Tài khoản →</a></section>
+{% endblock %}
