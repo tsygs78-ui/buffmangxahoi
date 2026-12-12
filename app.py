@@ -84,13 +84,19 @@ def init_db():
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
       amount INTEGER NOT NULL, transfer_code TEXT UNIQUE NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending', admin_id INTEGER REFERENCES users(id),
-      admin_note TEXT DEFAULT '', created_at TEXT NOT NULL, reviewed_at TEXT
+      admin_note TEXT DEFAULT '', created_at TEXT NOT NULL, reviewed_at TEXT,
+      expires_at TEXT
     );
     CREATE TABLE IF NOT EXISTS ledger(
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
       amount INTEGER NOT NULL, kind TEXT NOT NULL, memo TEXT NOT NULL, created_at TEXT NOT NULL
     );
     """)
+    # Safe migration for databases created before QR expiry was introduced.
+    deposit_columns = {row[1] for row in c.execute("PRAGMA table_info(deposits)").fetchall()}
+    if "expires_at" not in deposit_columns:
+        c.execute("ALTER TABLE deposits ADD COLUMN expires_at TEXT")
+        c.execute("UPDATE deposits SET expires_at=datetime(created_at, '+10 minutes') WHERE expires_at IS NULL")
     if not c.execute("SELECT id FROM users WHERE username='admin'").fetchone():
         c.execute("INSERT INTO users(username,password_hash,role,balance,created_at) VALUES(?,?,?,?,?)",
           ("admin", generate_password_hash("ChangeMe123!"), "admin", 0, datetime.utcnow().isoformat()))
@@ -172,6 +178,9 @@ def logout():
 @login_required
 def deposit():
     c=conn()
+    now_dt=datetime.utcnow()
+    c.execute("UPDATE deposits SET status='expired' WHERE status='pending' AND expires_at IS NOT NULL AND expires_at<=?", (now_dt.isoformat(),))
+    c.commit()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
     if request.method == "POST":
         amount=request.form.get("amount",type=int)
@@ -181,8 +190,10 @@ def deposit():
             flash("Admin chưa cấu hình thông tin ngân hàng nhận tiền.","error")
         else:
             code="ON"+secrets.token_hex(4).upper()
-            now=datetime.utcnow().isoformat()
-            c.execute("INSERT INTO deposits(user_id,amount,transfer_code,created_at) VALUES(?,?,?,?)",(session["uid"],amount,code,now))
+            now_dt=datetime.utcnow()
+            now=now_dt.isoformat()
+            expires=(now_dt+timedelta(minutes=10)).isoformat()
+            c.execute("INSERT INTO deposits(user_id,amount,transfer_code,created_at,expires_at) VALUES(?,?,?,?,?)",(session["uid"],amount,code,now,expires))
             c.commit()
             return redirect(url_for("deposit_detail",did=c.execute("SELECT last_insert_rowid()").fetchone()[0]))
     rows=c.execute("SELECT * FROM deposits WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
@@ -191,11 +202,15 @@ def deposit():
 @app.route("/deposit/<int:did>")
 @login_required
 def deposit_detail(did):
-    d=conn().execute("SELECT * FROM deposits WHERE id=? AND user_id=?",(did,session["uid"])).fetchone()
+    c=conn()
+    d=c.execute("SELECT * FROM deposits WHERE id=? AND user_id=?",(did,session["uid"])).fetchone()
     if not d: return "Not found",404
-    bank={r["key"]:r["value"] for r in conn().execute("SELECT key,value FROM app_settings").fetchall()}
+    if d["status"]=="pending" and d["expires_at"] and d["expires_at"]<=datetime.utcnow().isoformat():
+        c.execute("UPDATE deposits SET status='expired' WHERE id=? AND status='pending'",(did,)); c.commit()
+        d=c.execute("SELECT * FROM deposits WHERE id=?",(did,)).fetchone()
+    bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
     qr=""
-    if all(bank.get(k) for k in ("bank_bin","account_no","account_name")):
+    if d["status"]=="pending" and all(bank.get(k) for k in ("bank_bin","account_no","account_name")):
         qr=f"https://img.vietqr.io/image/{quote(bank['bank_bin'])}-{quote(bank['account_no'])}-compact2.png?amount={d['amount']}&addInfo={quote(d['transfer_code'])}&accountName={quote(bank['account_name'])}"
     return render_template("deposit_detail.html",d=d,bank=bank,qr=qr)
 
@@ -221,6 +236,10 @@ def admin_deposit(did,action):
     if not d or d["status"]!="pending":
         c.rollback(); flash("Yêu cầu không còn chờ duyệt hoặc đã được xử lý.","error"); return redirect(url_for("admin")+"#deposit-management")
     now=datetime.utcnow().isoformat(); note=request.form.get("note","")[:500]
+    if d["expires_at"] and d["expires_at"]<=now:
+        c.execute("UPDATE deposits SET status='expired' WHERE id=? AND status='pending'",(did,))
+        c.commit(); flash("Mã QR đã hết hạn sau 10 phút. Khách cần tạo yêu cầu nạp mới; nếu đã chuyển tiền, hãy đối chiếu ngân hàng và xử lý hỗ trợ riêng.","error")
+        return redirect(url_for("admin")+"#deposit-management")
     if action=="approve":
         c.execute("UPDATE deposits SET status='approved',admin_id=?,admin_note=?,reviewed_at=? WHERE id=? AND status='pending'",(session["uid"],note,now,did))
         if c.execute("SELECT changes()").fetchone()[0] != 1:
@@ -300,6 +319,8 @@ def admin():
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
+    c.execute("UPDATE deposits SET status='expired' WHERE status='pending' AND expires_at IS NOT NULL AND expires_at<=?",(datetime.utcnow().isoformat(),))
+    c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
     return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank)
