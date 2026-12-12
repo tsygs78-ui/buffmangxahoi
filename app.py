@@ -52,7 +52,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS users(
       id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member', balance INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL, phone TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS services(
       id INTEGER PRIMARY KEY, platform TEXT NOT NULL, name TEXT NOT NULL,
@@ -87,11 +87,26 @@ def init_db():
       admin_note TEXT DEFAULT '', created_at TEXT NOT NULL, reviewed_at TEXT,
       expires_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS promotion_requests(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      platform TEXT NOT NULL, objective TEXT NOT NULL, target_url TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT '', budget INTEGER NOT NULL, note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending', admin_note TEXT DEFAULT '',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_requests(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      request_type TEXT NOT NULL, description TEXT NOT NULL, budget INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS ledger(
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
       amount INTEGER NOT NULL, kind TEXT NOT NULL, memo TEXT NOT NULL, created_at TEXT NOT NULL
     );
     """)
+    user_columns = {row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
+    if "phone" not in user_columns:
+        c.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
     # Safe migration for databases created before QR expiry was introduced.
     deposit_columns = {row[1] for row in c.execute("PRAGMA table_info(deposits)").fetchall()}
     if "expires_at" not in deposit_columns:
@@ -102,14 +117,14 @@ def init_db():
           ("admin", generate_password_hash("ChangeMe123!"), "admin", 0, datetime.utcnow().isoformat()))
     if not c.execute("SELECT id FROM services LIMIT 1").fetchone():
         examples = [
-          ("facebook","Phân tích tương tác bài viết","Theo dõi số liệu hợp lệ từ tài khoản/trang được ủy quyền.",0,1,10000),
-          ("facebook","Quản lý chiến dịch quảng bá","Theo dõi và quản lý chiến dịch quảng cáo được phép.",0,1,10000),
-          ("instagram","Phân tích tài khoản Instagram","Tổng hợp dữ liệu Insights qua kết nối được cấp quyền.",0,1,10000),
-          ("instagram","Quản lý chiến dịch Instagram","Quản lý chiến dịch quảng bá hợp lệ.",0,1,10000),
-          ("tiktok","Phân tích hiệu quả video","Theo dõi dữ liệu phân tích qua nguồn được phép.",0,1,10000),
-          ("tiktok","Quản lý chiến dịch TikTok","Quản lý chiến dịch quảng bá hợp lệ.",0,1,10000),
-          ("telegram","Phân tích kênh Telegram","Theo dõi kênh/nhóm qua bot được quản trị viên cấp quyền.",0,1,10000),
-          ("telegram","Quản lý bot Telegram","Quản lý bot và tác vụ được chủ kênh ủy quyền.",0,1,10000),
+          ("facebook","Quảng bá trang và bài viết","Tiếp cận người dùng thật qua chiến dịch quảng cáo được phê duyệt.",0,1,1),
+          ("facebook","Phân tích tương tác thật","Đo lường lượt tiếp cận, tương tác và hiệu quả nội dung.",0,1,1),
+          ("instagram","Quảng bá Instagram","Tiếp cận người quan tâm thật qua quảng cáo và nội dung.",0,1,1),
+          ("instagram","Phân tích Instagram Insights","Tổng hợp dữ liệu từ tài khoản được ủy quyền.",0,1,1),
+          ("tiktok","Quảng bá video TikTok","Tiếp cận người xem thật qua chiến dịch quảng cáo.",0,1,1),
+          ("tiktok","Phân tích hiệu quả video","Theo dõi dữ liệu phân tích từ tài khoản được phép.",0,1,1),
+          ("telegram","Phát triển cộng đồng Telegram","Tư vấn quảng bá và phát triển thành viên tự nguyện.",0,1,1),
+          ("telegram","Quản lý bot và kênh","Quản lý kênh/nhóm qua bot được quản trị viên cấp quyền.",0,1,1),
         ]
         c.executemany("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)", examples)
     c.commit(); c.close()
@@ -164,8 +179,9 @@ def register():
         if len(u)<3 or len(p)<8: flash("Tên đăng nhập cần từ 3 ký tự, mật khẩu từ 8 ký tự.", "error")
         else:
             try:
-                conn().execute("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
-                               (u,generate_password_hash(p),datetime.utcnow().isoformat()))
+                phone=request.form.get("phone", "").strip()
+                conn().execute("INSERT INTO users(username,password_hash,phone,created_at) VALUES(?,?,?,?)",
+                               (u,generate_password_hash(p),phone,datetime.utcnow().isoformat()))
                 conn().commit(); flash("Đăng ký thành công. Mời đăng nhập.", "success")
                 return redirect(url_for("login"))
             except sqlite3.IntegrityError: flash("Tên đăng nhập đã tồn tại.", "error")
@@ -183,6 +199,12 @@ def login():
         flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
     return render_template("auth.html", mode="login")
 
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        flash("Khôi phục qua SMS/OTP chưa thể gửi vì hệ thống chưa được cấu hình nhà cung cấp SMS. Chưa có mã OTP nào được gửi hoặc mật khẩu nào bị thay đổi.", "error")
+    return render_template("forgot_password.html")
+
 @app.route("/logout")
 def logout():
     session.clear(); return redirect(url_for("login"))
@@ -197,8 +219,8 @@ def deposit():
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
     if request.method == "POST":
         amount=request.form.get("amount",type=int)
-        if not amount or amount < 20000 or amount > 100000000:
-            flash("Số tiền nạp tối thiểu 20.000đ và tối đa 100.000.000đ.","error")
+        if not amount or amount < 100000 or amount > 10000000:
+            flash("Số tiền nạp tối thiểu 100.000đ và tối đa 10.000.000đ.","error")
         elif not all(bank.get(k) for k in ("bank_bin","account_no","account_name")):
             flash("Admin chưa cấu hình thông tin ngân hàng nhận tiền.","error")
         else:
@@ -263,6 +285,56 @@ def admin_deposit(did,action):
     else:
         c.execute("UPDATE deposits SET status='rejected',admin_id=?,admin_note=?,reviewed_at=? WHERE id=? AND status='pending'",(session["uid"],note,now,did)); msg="Đã từ chối yêu cầu nạp tiền."
     c.commit(); flash(msg,"success"); return redirect(url_for("admin")+"#deposit-management")
+
+@app.route("/buff")
+@login_required
+def buff():
+    return render_template("buff.html")
+
+@app.route("/campaign", methods=["GET", "POST"])
+@login_required
+def campaign():
+    c=conn()
+    if request.method == "POST":
+        platform=request.form.get("platform", "")
+        objective=request.form.get("objective", "").strip()
+        target=request.form.get("target_url", "").strip()
+        audience=request.form.get("audience", "").strip()[:500]
+        budget=request.form.get("budget", type=int)
+        note=request.form.get("note", "").strip()[:1000]
+        if platform not in PLATFORMS or not objective or not target.startswith(("https://", "http://")) or not budget or budget < 100000:
+            flash("Vui lòng kiểm tra nền tảng, liên kết và ngân sách (tối thiểu 100.000đ).", "error")
+        else:
+            now=datetime.utcnow().isoformat()
+            c.execute("INSERT INTO promotion_requests(user_id,platform,objective,target_url,audience,budget,note,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",(session["uid"],platform,objective,target,audience,budget,note,now,now))
+            c.commit(); flash("Đã gửi yêu cầu chiến dịch. Admin sẽ tư vấn mục tiêu, dự toán và xác nhận trước khi chạy quảng cáo.","success")
+            return redirect(url_for("campaign"))
+    requests=c.execute("SELECT * FROM promotion_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
+    return render_template("campaign.html",requests=requests)
+
+@app.route("/app-web", methods=["GET", "POST"])
+@login_required
+def app_web():
+    if request.method == "POST":
+        typ=request.form.get("request_type", "").strip()
+        desc=request.form.get("description", "").strip()[:2000]
+        budget=request.form.get("budget", type=int) or 0
+        if typ not in ("Thiết kế website", "Phát triển ứng dụng", "Tư vấn quảng bá") or len(desc)<10 or budget<0:
+            flash("Vui lòng nhập loại yêu cầu và mô tả tối thiểu 10 ký tự.","error")
+        else:
+            conn().execute("INSERT INTO app_requests(user_id,request_type,description,budget,created_at) VALUES(?,?,?,?,?)",(session["uid"],typ,desc,budget,datetime.utcnow().isoformat()))
+            conn().commit(); flash("Đã gửi yêu cầu. Bộ phận hỗ trợ sẽ liên hệ báo giá.","success"); return redirect(url_for("app_web"))
+    rows=conn().execute("SELECT * FROM app_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
+    return render_template("app_web.html",requests=rows)
+
+@app.route("/account")
+@login_required
+def account():
+    c=conn(); user=c.execute("SELECT * FROM users WHERE id=?",(session["uid"],)).fetchone()
+    deposits=c.execute("SELECT * FROM deposits WHERE user_id=? ORDER BY id DESC LIMIT 10",(session["uid"],)).fetchall()
+    ledger=c.execute("SELECT * FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 15",(session["uid"],)).fetchall()
+    campaigns=c.execute("SELECT * FROM promotion_requests WHERE user_id=? ORDER BY id DESC LIMIT 10",(session["uid"],)).fetchall()
+    return render_template("account.html",user=user,deposits=deposits,ledger=ledger,campaigns=campaigns)
 
 @app.route("/platform/<key>")
 @login_required
@@ -329,6 +401,8 @@ def admin():
     upgrades=c.execute("""SELECT r.*,u.username FROM upgrade_requests r JOIN users u ON u.id=r.user_id
       ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100""").fetchall()
     services=c.execute("SELECT * FROM services ORDER BY platform,id DESC").fetchall()
+    promotions=c.execute("SELECT p.*,u.username FROM promotion_requests p JOIN users u ON u.id=p.user_id ORDER BY CASE WHEN p.status='pending' THEN 0 ELSE 1 END,p.id DESC LIMIT 150").fetchall()
+    app_requests=c.execute("SELECT a.*,u.username FROM app_requests a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100").fetchall()
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
@@ -336,7 +410,7 @@ def admin():
     c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank)
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests)
 
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
@@ -382,6 +456,22 @@ def toggle_api_provider(pid):
         c.execute("UPDATE api_providers SET enabled=1-enabled,updated_at=? WHERE id=?",(datetime.utcnow().isoformat(),pid)); c.commit()
         flash("Đã cập nhật trạng thái kết nối.","success")
     return redirect(url_for("admin")+"#api-integrations")
+
+@app.route("/admin/promotion/<int:rid>/<action>", methods=["POST"])
+@login_required
+@admin_required
+def admin_promotion(rid,action):
+    if action not in ("contacted", "completed", "rejected"): return "Bad request",400
+    c=conn(); c.execute("UPDATE promotion_requests SET status=?,admin_note=?,updated_at=? WHERE id=?",(action,request.form.get("admin_note","")[:500],datetime.utcnow().isoformat(),rid)); c.commit()
+    flash("Đã cập nhật trạng thái yêu cầu chiến dịch.","success"); return redirect(url_for("admin")+"#campaigns-panel")
+
+@app.route("/admin/app-request/<int:rid>/<action>", methods=["POST"])
+@login_required
+@admin_required
+def admin_app_request(rid,action):
+    if action not in ("contacted", "completed", "rejected"): return "Bad request",400
+    conn().execute("UPDATE app_requests SET status=? WHERE id=?",(action,rid)); conn().commit()
+    flash("Đã cập nhật yêu cầu App/Web.","success"); return redirect(url_for("admin")+"#apps-panel")
 
 @app.route("/admin/order/<int:oid>/<action>",methods=["POST"])
 @login_required
