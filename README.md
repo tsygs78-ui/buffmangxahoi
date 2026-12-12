@@ -57,3 +57,13 @@ Chỉ tích hợp API và tính năng được nền tảng cho phép, có sự 
 - Dùng HTTPS, bảo vệ file SQLite và file `.secret_key`; không đưa chúng lên kho mã công khai.
 - Sao lưu DB và khóa bí mật cùng nhau. Nếu đổi `SECRET_KEY`, token đã mã hóa có thể không giải mã được.
 - Thay mật khẩu Admin mặc định `admin` / `ChangeMe123!` ngay sau lần đăng nhập đầu tiên.
+
+## Cập nhật nạp tiền QR
+- Thành viên tạo yêu cầu nạp tối thiểu 20.000 VNĐ.
+- Hệ thống tạo mã chuyển khoản riêng và QR VietQR theo đúng số tiền.
+- Tiền chỉ được cộng sau khi Admin xác nhận giao dịch thực tế và duyệt; thao tác duyệt được khóa theo trạng thái để tránh cộng trùng.
+- Admin cấu hình ngân hàng tại mục Quản trị → Quản trị nạp tiền QR; lịch sử lưu người duyệt và thời gian.
+- Cần cấu hình `SECRET_KEY` ổn định trên Render và dùng database lưu trữ bền vững. Sao lưu database định kỳ.
+
+## Tích hợp nhà cung cấp
+Trung tâm API hiện tại chỉ lưu cấu hình/token được mã hóa. Không có nhà cung cấp nào được kết nối hoặc xác minh trong ZIP này. Không tự nhập token giả hoặc bật provider khi chưa kiểm thử. Chỉ triển khai API quản lý nội dung, quảng cáo và thống kê chính thức/được nền tảng cho phép; không tích hợp dịch vụ tương tác giả.

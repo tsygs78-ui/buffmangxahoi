@@ -1,5 +1,6 @@
 import os, sqlite3, secrets, hashlib
 from datetime import datetime, timedelta
+from urllib.parse import quote
 from functools import wraps
 from flask import Flask, g, render_template, request, redirect, url_for, session, flash
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -77,6 +78,13 @@ def init_db():
       api_token_enc TEXT NOT NULL DEFAULT '', notes TEXT DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 0, connection_state TEXT NOT NULL DEFAULT 'not_configured',
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS deposits(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      amount INTEGER NOT NULL, transfer_code TEXT UNIQUE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', admin_id INTEGER REFERENCES users(id),
+      admin_note TEXT DEFAULT '', created_at TEXT NOT NULL, reviewed_at TEXT
     );
     CREATE TABLE IF NOT EXISTS ledger(
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
@@ -160,6 +168,70 @@ def login():
 def logout():
     session.clear(); return redirect(url_for("login"))
 
+@app.route("/deposit", methods=["GET", "POST"])
+@login_required
+def deposit():
+    c=conn()
+    bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
+    if request.method == "POST":
+        amount=request.form.get("amount",type=int)
+        if not amount or amount < 20000 or amount > 100000000:
+            flash("Số tiền nạp tối thiểu 20.000đ và tối đa 100.000.000đ.","error")
+        elif not all(bank.get(k) for k in ("bank_bin","account_no","account_name")):
+            flash("Admin chưa cấu hình thông tin ngân hàng nhận tiền.","error")
+        else:
+            code="ON"+secrets.token_hex(4).upper()
+            now=datetime.utcnow().isoformat()
+            c.execute("INSERT INTO deposits(user_id,amount,transfer_code,created_at) VALUES(?,?,?,?)",(session["uid"],amount,code,now))
+            c.commit()
+            return redirect(url_for("deposit_detail",did=c.execute("SELECT last_insert_rowid()").fetchone()[0]))
+    rows=c.execute("SELECT * FROM deposits WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
+    return render_template("deposit.html", bank=bank, deposits=rows)
+
+@app.route("/deposit/<int:did>")
+@login_required
+def deposit_detail(did):
+    d=conn().execute("SELECT * FROM deposits WHERE id=? AND user_id=?",(did,session["uid"])).fetchone()
+    if not d: return "Not found",404
+    bank={r["key"]:r["value"] for r in conn().execute("SELECT key,value FROM app_settings").fetchall()}
+    qr=""
+    if all(bank.get(k) for k in ("bank_bin","account_no","account_name")):
+        qr=f"https://img.vietqr.io/image/{quote(bank['bank_bin'])}-{quote(bank['account_no'])}-compact2.png?amount={d['amount']}&addInfo={quote(d['transfer_code'])}&accountName={quote(bank['account_name'])}"
+    return render_template("deposit_detail.html",d=d,bank=bank,qr=qr)
+
+@app.route("/admin/deposit-settings",methods=["POST"])
+@login_required
+@admin_required
+def deposit_settings():
+    vals={"bank_bin":request.form.get("bank_bin","").strip(),"bank_name":request.form.get("bank_name","").strip(),"account_no":request.form.get("account_no","").strip(),"account_name":request.form.get("account_name","").strip()}
+    if not all(vals.values()): flash("Vui lòng điền đầy đủ thông tin ngân hàng.","error")
+    else:
+        c=conn()
+        for k,v in vals.items(): c.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(k,v))
+        c.commit(); flash("Đã lưu thông tin ngân hàng nhận tiền.","success")
+    return redirect(url_for("admin")+"#deposit-management")
+
+@app.route("/admin/deposit/<int:did>/<action>",methods=["POST"])
+@login_required
+@admin_required
+def admin_deposit(did,action):
+    if action not in ("approve","reject"): return "Bad request",400
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    d=c.execute("SELECT * FROM deposits WHERE id=?",(did,)).fetchone()
+    if not d or d["status"]!="pending":
+        c.rollback(); flash("Yêu cầu không còn chờ duyệt hoặc đã được xử lý.","error"); return redirect(url_for("admin")+"#deposit-management")
+    now=datetime.utcnow().isoformat(); note=request.form.get("note","")[:500]
+    if action=="approve":
+        c.execute("UPDATE deposits SET status='approved',admin_id=?,admin_note=?,reviewed_at=? WHERE id=? AND status='pending'",(session["uid"],note,now,did))
+        if c.execute("SELECT changes()").fetchone()[0] != 1:
+            c.rollback(); flash("Yêu cầu đã được xử lý trước đó.","error"); return redirect(url_for("admin")+"#deposit-management")
+        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(d["amount"],d["user_id"]))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",(d["user_id"],d["amount"],"deposit",f"Nạp tiền #{did} - {d['transfer_code']}",now))
+        msg="Đã duyệt và cộng tiền. Hãy chỉ duyệt sau khi xác nhận tiền vào ngân hàng thực tế."
+    else:
+        c.execute("UPDATE deposits SET status='rejected',admin_id=?,admin_note=?,reviewed_at=? WHERE id=? AND status='pending'",(session["uid"],note,now,did)); msg="Đã từ chối yêu cầu nạp tiền."
+    c.commit(); flash(msg,"success"); return redirect(url_for("admin")+"#deposit-management")
+
 @app.route("/platform/<key>")
 @login_required
 def platform(key):
@@ -228,7 +300,9 @@ def admin():
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers)
+    deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
+    bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank)
 
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
