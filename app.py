@@ -1,0 +1,355 @@
+import os, sqlite3, secrets, hashlib
+from datetime import datetime, timedelta
+from functools import wraps
+from flask import Flask, g, render_template, request, redirect, url_for, session, flash
+from werkzeug.security import generate_password_hash, check_password_hash
+from cryptography.fernet import Fernet, InvalidToken
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DB = os.path.join(BASE, "onsocial.db")
+app = Flask(__name__)
+# Keep a stable key between restarts on a persistent deployment. In production, set SECRET_KEY.
+_key_file = os.path.join(BASE, ".secret_key")
+if os.environ.get("SECRET_KEY"):
+    app.secret_key = os.environ["SECRET_KEY"]
+else:
+    if not os.path.exists(_key_file):
+        with open(_key_file, "w", encoding="utf-8") as _f: _f.write(secrets.token_urlsafe(48))
+    with open(_key_file, encoding="utf-8") as _f: app.secret_key = _f.read().strip()
+_fernet = Fernet(__import__("base64").urlsafe_b64encode(hashlib.sha256(app.secret_key.encode()).digest()))
+
+def encrypt_secret(value):
+    return _fernet.encrypt(value.encode()).decode() if value else ""
+
+def decrypt_secret(value):
+    if not value: return ""
+    try: return _fernet.decrypt(value.encode()).decode()
+    except InvalidToken: return ""
+
+PLATFORMS = {
+ "facebook": ("Facebook", "f", "fb"),
+ "instagram": ("Instagram", "◎", "ig"),
+ "tiktok": ("TikTok", "♪", "tt"),
+ "telegram": ("Telegram", "➤", "tg"),
+}
+
+def conn():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute("PRAGMA foreign_keys=ON")
+    return g.db
+
+@app.teardown_appcontext
+def close_db(_):
+    c = g.pop("db", None)
+    if c: c.close()
+
+def init_db():
+    c = sqlite3.connect(DB)
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS users(
+      id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member', balance INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS services(
+      id INTEGER PRIMARY KEY, platform TEXT NOT NULL, name TEXT NOT NULL,
+      description TEXT DEFAULT '', price INTEGER NOT NULL DEFAULT 0,
+      min_qty INTEGER NOT NULL DEFAULT 1, max_qty INTEGER NOT NULL DEFAULT 10000,
+      active INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'manual'
+    );
+    CREATE TABLE IF NOT EXISTS orders(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      service_id INTEGER NOT NULL REFERENCES services(id), target TEXT NOT NULL,
+      quantity INTEGER NOT NULL, total INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      note TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS upgrade_requests(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      platform TEXT NOT NULL, account_label TEXT NOT NULL, package_name TEXT NOT NULL,
+      duration_days INTEGER NOT NULL, total INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS api_providers(
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL,
+      base_url TEXT NOT NULL, api_style TEXT NOT NULL DEFAULT 'custom',
+      api_token_enc TEXT NOT NULL DEFAULT '', notes TEXT DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 0, connection_state TEXT NOT NULL DEFAULT 'not_configured',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ledger(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      amount INTEGER NOT NULL, kind TEXT NOT NULL, memo TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    """)
+    if not c.execute("SELECT id FROM users WHERE username='admin'").fetchone():
+        c.execute("INSERT INTO users(username,password_hash,role,balance,created_at) VALUES(?,?,?,?,?)",
+          ("admin", generate_password_hash("ChangeMe123!"), "admin", 0, datetime.utcnow().isoformat()))
+    if not c.execute("SELECT id FROM services LIMIT 1").fetchone():
+        examples = [
+          ("facebook","Phân tích tương tác bài viết","Theo dõi số liệu hợp lệ từ tài khoản/trang được ủy quyền.",0,1,10000),
+          ("facebook","Quản lý chiến dịch quảng bá","Theo dõi và quản lý chiến dịch quảng cáo được phép.",0,1,10000),
+          ("instagram","Phân tích tài khoản Instagram","Tổng hợp dữ liệu Insights qua kết nối được cấp quyền.",0,1,10000),
+          ("instagram","Quản lý chiến dịch Instagram","Quản lý chiến dịch quảng bá hợp lệ.",0,1,10000),
+          ("tiktok","Phân tích hiệu quả video","Theo dõi dữ liệu phân tích qua nguồn được phép.",0,1,10000),
+          ("tiktok","Quản lý chiến dịch TikTok","Quản lý chiến dịch quảng bá hợp lệ.",0,1,10000),
+          ("telegram","Phân tích kênh Telegram","Theo dõi kênh/nhóm qua bot được quản trị viên cấp quyền.",0,1,10000),
+          ("telegram","Quản lý bot Telegram","Quản lý bot và tác vụ được chủ kênh ủy quyền.",0,1,10000),
+        ]
+        c.executemany("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)", examples)
+    c.commit(); c.close()
+
+def login_required(f):
+    @wraps(f)
+    def w(*a, **kw):
+        if not session.get("uid"): return redirect(url_for("login"))
+        return f(*a, **kw)
+    return w
+
+def admin_required(f):
+    @wraps(f)
+    def w(*a, **kw):
+        if session.get("role") != "admin":
+            flash("Bạn không có quyền truy cập.", "error")
+            return redirect(url_for("home"))
+        return f(*a, **kw)
+    return w
+
+@app.context_processor
+def globals_():
+    return {"platforms": PLATFORMS, "current_year": datetime.now().year}
+
+@app.route("/")
+@login_required
+def home():
+    user = conn().execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
+    recent = conn().execute("""SELECT o.*,s.name service_name,s.platform FROM orders o
+      JOIN services s ON s.id=o.service_id WHERE o.user_id=? ORDER BY o.id DESC LIMIT 7""",(user["id"],)).fetchall()
+    stats = conn().execute("SELECT status,COUNT(*) n FROM orders WHERE user_id=? GROUP BY status",(user["id"],)).fetchall()
+    return render_template("home.html", user=user, recent=recent, stats=stats)
+
+@app.route("/register", methods=["GET","POST"])
+def register():
+    if request.method == "POST":
+        u=request.form.get("username","").strip()
+        p=request.form.get("password","")
+        if len(u)<3 or len(p)<8: flash("Tên đăng nhập cần từ 3 ký tự, mật khẩu từ 8 ký tự.", "error")
+        else:
+            try:
+                conn().execute("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
+                               (u,generate_password_hash(p),datetime.utcnow().isoformat()))
+                conn().commit(); flash("Đăng ký thành công. Mời đăng nhập.", "success")
+                return redirect(url_for("login"))
+            except sqlite3.IntegrityError: flash("Tên đăng nhập đã tồn tại.", "error")
+    return render_template("auth.html", mode="register")
+
+@app.route("/login", methods=["GET","POST"])
+def login():
+    if request.method=="POST":
+        u=request.form.get("username","").strip()
+        p=request.form.get("password","")
+        row=conn().execute("SELECT * FROM users WHERE username=?",(u,)).fetchone()
+        if row and check_password_hash(row["password_hash"],p):
+            session.clear(); session.update(uid=row["id"], username=row["username"], role=row["role"])
+            return redirect(url_for("home"))
+        flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
+    return render_template("auth.html", mode="login")
+
+@app.route("/logout")
+def logout():
+    session.clear(); return redirect(url_for("login"))
+
+@app.route("/platform/<key>")
+@login_required
+def platform(key):
+    if key not in PLATFORMS: return "Not found",404
+    services=conn().execute("SELECT * FROM services WHERE platform=? AND active=1 ORDER BY id DESC",(key,)).fetchall()
+    upgrades=conn().execute("SELECT * FROM upgrade_requests WHERE user_id=? AND platform=? ORDER BY id DESC",(session["uid"],key)).fetchall()
+    return render_template("platform.html", key=key, services=services, upgrades=upgrades)
+
+@app.route("/order",methods=["POST"])
+@login_required
+def order():
+    sid=request.form.get("service_id",type=int); qty=request.form.get("quantity",type=int)
+    target=request.form.get("target","").strip()
+    s=conn().execute("SELECT * FROM services WHERE id=? AND active=1",(sid,)).fetchone() if sid else None
+    if not s or not target or not qty or qty<s["min_qty"] or qty>s["max_qty"]:
+        flash("Thông tin đơn chưa hợp lệ.", "error"); return redirect(request.referrer or url_for("home"))
+    total=s["price"]*qty
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    u=c.execute("SELECT balance FROM users WHERE id=?",(session["uid"],)).fetchone()
+    if total>u["balance"]:
+        c.rollback(); flash("Số dư không đủ. Đơn chưa được tạo.", "error")
+        return redirect(request.referrer or url_for("home"))
+    now=datetime.utcnow().isoformat()
+    c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,session["uid"]))
+    c.execute("INSERT INTO orders(user_id,service_id,target,quantity,total,status,created_at,updated_at) VALUES(?,?,?,?,?,'pending',?,?)",
+              (session["uid"],sid,target,qty,total,now,now))
+    c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
+              (session["uid"],-total,"hold","Giữ tiền chờ duyệt đơn",now))
+    c.commit(); flash("Đã gửi đơn. Số dư được giữ trong lúc chờ Admin duyệt.", "success")
+    return redirect(url_for("home"))
+
+@app.route("/upgrade",methods=["POST"])
+@login_required
+def upgrade():
+    key=request.form.get("platform",""); label=request.form.get("account_label","").strip()
+    package=request.form.get("package_name","").strip()
+    days=request.form.get("duration_days",type=int); price=request.form.get("price",type=int)
+    if key not in PLATFORMS or not label or not package or not days or days<1 or price is None or price<0:
+        flash("Thông tin yêu cầu nâng cấp không hợp lệ.", "error")
+        return redirect(url_for("platform",key=key if key in PLATFORMS else "facebook"))
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    u=c.execute("SELECT balance FROM users WHERE id=?",(session["uid"],)).fetchone()
+    if price>u["balance"]:
+        c.rollback(); flash("Số dư không đủ.", "error"); return redirect(url_for("platform",key=key))
+    now=datetime.utcnow().isoformat()
+    c.execute("UPDATE users SET balance=balance-? WHERE id=?",(price,session["uid"]))
+    c.execute("INSERT INTO upgrade_requests(user_id,platform,account_label,package_name,duration_days,total,status,created_at) VALUES(?,?,?,?,?,?,'pending',?)",
+              (session["uid"],key,label,package,days,price,now))
+    c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
+              (session["uid"],-price,"hold","Giữ tiền chờ duyệt nâng cấp",now))
+    c.commit(); flash("Yêu cầu nâng cấp đã gửi, chờ Admin duyệt.", "success")
+    return redirect(url_for("platform",key=key))
+
+@app.route("/admin")
+@login_required
+@admin_required
+def admin():
+    c=conn()
+    users=c.execute("SELECT id,username,role,balance,created_at FROM users ORDER BY id DESC").fetchall()
+    orders=c.execute("""SELECT o.*,u.username,s.name service_name,s.platform FROM orders o
+      JOIN users u ON u.id=o.user_id JOIN services s ON s.id=o.service_id
+      ORDER BY CASE WHEN o.status='pending' THEN 0 ELSE 1 END,o.id DESC LIMIT 150""").fetchall()
+    upgrades=c.execute("""SELECT r.*,u.username FROM upgrade_requests r JOIN users u ON u.id=r.user_id
+      ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100""").fetchall()
+    services=c.execute("SELECT * FROM services ORDER BY platform,id DESC").fetchall()
+    totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
+    pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
+    providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers)
+
+@app.route("/admin/api-provider",methods=["POST"])
+@login_required
+@admin_required
+def save_api_provider():
+    pid=request.form.get("provider_id",type=int)
+    name=request.form.get("name","").strip()[:100]
+    key=request.form.get("platform","")
+    base_url=request.form.get("base_url","").strip().rstrip("/")
+    api_style=request.form.get("api_style","custom")
+    token=request.form.get("api_token","").strip()
+    notes=request.form.get("notes","").strip()[:1000]
+    if not name or key not in PLATFORMS or not base_url.startswith("https://") or api_style not in ("official","custom"):
+        flash("Thông tin API không hợp lệ. URL phải dùng HTTPS.","error")
+        return redirect(url_for("admin")+"#api-integrations")
+    now=datetime.utcnow().isoformat(); c=conn()
+    if pid:
+        old=c.execute("SELECT * FROM api_providers WHERE id=?",(pid,)).fetchone()
+        if not old:
+            flash("Không tìm thấy cấu hình API.","error")
+            return redirect(url_for("admin")+"#api-integrations")
+        encrypted=encrypt_secret(token) if token else old["api_token_enc"]
+        c.execute("UPDATE api_providers SET name=?,platform=?,base_url=?,api_style=?,api_token_enc=?,notes=?,enabled=0,connection_state='not_verified',updated_at=? WHERE id=?",(name,key,base_url,api_style,encrypted,notes,now,pid))
+    else:
+        if not token:
+            flash("Cần nhập API token khi tạo kết nối mới.","error")
+            return redirect(url_for("admin")+"#api-integrations")
+        c.execute("INSERT INTO api_providers(name,platform,base_url,api_style,api_token_enc,notes,enabled,connection_state,created_at,updated_at) VALUES(?,?,?,?,?,?,0,'not_verified',?,?)",(name,key,base_url,api_style,encrypt_secret(token),notes,now,now))
+    c.commit()
+    flash("Đã lưu cấu hình. Kết nối đang ở trạng thái chưa xác minh; chưa có lệnh API nào được gửi.","success")
+    return redirect(url_for("admin")+"#api-integrations")
+
+@app.route("/admin/api-provider/<int:pid>/toggle",methods=["POST"])
+@login_required
+@admin_required
+def toggle_api_provider(pid):
+    c=conn(); row=c.execute("SELECT * FROM api_providers WHERE id=?",(pid,)).fetchone()
+    if not row:
+        flash("Không tìm thấy cấu hình API.","error")
+    elif row["connection_state"]!="verified":
+        flash("Chưa thể bật: cần tích hợp đúng tài liệu API và kiểm thử thành công trước.","error")
+    else:
+        c.execute("UPDATE api_providers SET enabled=1-enabled,updated_at=? WHERE id=?",(datetime.utcnow().isoformat(),pid)); c.commit()
+        flash("Đã cập nhật trạng thái kết nối.","success")
+    return redirect(url_for("admin")+"#api-integrations")
+
+@app.route("/admin/order/<int:oid>/<action>",methods=["POST"])
+@login_required
+@admin_required
+def admin_order(oid,action):
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    o=c.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+    if not o or o["status"]!="pending":
+        c.rollback(); flash("Đơn không còn ở trạng thái chờ duyệt.", "error"); return redirect(url_for("admin"))
+    now=datetime.utcnow().isoformat()
+    if action=="approve":
+        c.execute("UPDATE orders SET status='approved',note=?,updated_at=? WHERE id=?",
+                  (request.form.get("note","")[:500],now,oid))
+        flash("Đã duyệt yêu cầu. Đây là bước duyệt quản trị; chưa tự gửi nhà cung cấp.", "success")
+    elif action=="reject":
+        c.execute("UPDATE orders SET status='rejected',note=?,updated_at=? WHERE id=?",
+                  (request.form.get("note","")[:500],now,oid))
+        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(o["total"],o["user_id"]))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
+                  (o["user_id"],o["total"],"refund",f"Hoàn tiền đơn #{oid}",now))
+        flash("Đã từ chối và hoàn số dư.", "success")
+    c.commit(); return redirect(url_for("admin"))
+
+@app.route("/admin/upgrade/<int:rid>/<action>",methods=["POST"])
+@login_required
+@admin_required
+def admin_upgrade(rid,action):
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    r=c.execute("SELECT * FROM upgrade_requests WHERE id=?",(rid,)).fetchone()
+    if not r or r["status"]!="pending":
+        c.rollback(); flash("Yêu cầu không còn chờ duyệt.", "error"); return redirect(url_for("admin"))
+    if action=="approve": c.execute("UPDATE upgrade_requests SET status='approved' WHERE id=?",(rid,))
+    elif action=="reject":
+        c.execute("UPDATE upgrade_requests SET status='rejected' WHERE id=?",(rid,))
+        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(r["total"],r["user_id"]))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
+                  (r["user_id"],r["total"],"refund",f"Hoàn tiền yêu cầu nâng cấp #{rid}",datetime.utcnow().isoformat()))
+    c.commit(); flash("Đã xử lý yêu cầu nâng cấp.", "success"); return redirect(url_for("admin"))
+
+@app.route("/admin/balance",methods=["POST"])
+@login_required
+@admin_required
+def balance():
+    uid=request.form.get("user_id",type=int); amount=request.form.get("amount",type=int)
+    if not uid or amount is None: flash("Thiếu thông tin.", "error")
+    else:
+        now=datetime.utcnow().isoformat()
+        c=conn(); c.execute("UPDATE users SET balance=balance+? WHERE id=?",(amount,uid))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
+                  (uid,amount,"admin_adjust","Admin điều chỉnh số dư",now)); c.commit()
+        flash("Đã cập nhật số dư.", "success")
+    return redirect(url_for("admin"))
+
+@app.route("/admin/service",methods=["POST"])
+@login_required
+@admin_required
+def add_service():
+    key=request.form.get("platform"); name=request.form.get("name","").strip()
+    price=request.form.get("price",type=int); mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    if key not in PLATFORMS or not name or price is None or mn is None or mx is None or mn<1 or mx<mn:
+        flash("Dữ liệu dịch vụ không hợp lệ.", "error")
+    else:
+        conn().execute("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)",
+                       (key,name,request.form.get("description","")[:300],price,mn,mx))
+        conn().commit(); flash("Đã thêm dịch vụ.", "success")
+    return redirect(url_for("admin"))
+
+@app.route("/admin/service/<int:sid>/toggle",methods=["POST"])
+@login_required
+@admin_required
+def toggle_service(sid):
+    c=conn(); c.execute("UPDATE services SET active=1-active WHERE id=?",(sid,)); c.commit()
+    flash("Đã đổi trạng thái dịch vụ.", "success"); return redirect(url_for("admin"))
+
+# Initialize the database when imported by Gunicorn as well as when run directly.
+init_db()
+
+if __name__=="__main__":
+    app.run(host="0.0.0.0",port=int(os.environ.get("PORT",5000)),debug=False)
