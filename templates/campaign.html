@@ -1,0 +1,15 @@
+{% extends 'base.html' %}{% block content %}
+<div class="crumb"><a href="{{url_for('home')}}">Trang chủ</a> / Quảng cáo</div>
+<section class="platform-hero"><span class="platform-icon">↗</span><div><p class="eyebrow">REAL AUDIENCE GROWTH</p><h1>Quảng cáo & tăng trưởng thật</h1><p>Gửi yêu cầu để được tư vấn chiến dịch tiếp cận người dùng thật. Ngân sách chỉ được sử dụng sau khi bạn xác nhận phương án.</p></div></section>
+<div class="campaign-layout">
+<form class="card campaign-form" method="post"><p class="eyebrow">TẠO YÊU CẦU CHIẾN DỊCH</p><h2>Thông tin quảng bá</h2>
+<label>Nền tảng</label><select name="platform" required>{% for k,v in platforms.items() %}<option value="{{k}}">{{v[0]}}</option>{% endfor %}</select>
+<label>Mục tiêu chiến dịch</label><select name="objective" required><option value="">Chọn mục tiêu</option><option>Tiếp cận người quan tâm</option><option>Tăng lượt truy cập trang web</option><option>Tăng lượt xem video</option><option>Tăng tin nhắn / khách hàng tiềm năng</option><option>Phát triển cộng đồng tự nguyện</option><option>Quảng bá bài viết / sản phẩm</option></select>
+<label>Liên kết trang, kênh hoặc nội dung</label><input name="target_url" type="url" placeholder="https://..." required>
+<label>Đối tượng mong muốn</label><textarea name="audience" rows="3" placeholder="Khu vực, độ tuổi, sở thích hoặc nhóm khách hàng mục tiêu..."></textarea>
+<label>Ngân sách dự kiến (đ)</label><input name="budget" type="number" min="100000" step="10000" placeholder="Ví dụ: 500000" required>
+<label>Ghi chú thêm</label><textarea name="note" rows="3" placeholder="Thời gian chạy, nội dung quảng cáo, yêu cầu khác..."></textarea>
+<button class="primary">Gửi yêu cầu tư vấn</button><p class="muted tiny">Đây là yêu cầu tư vấn, chưa phải lệnh chạy quảng cáo. Không tự động trừ số dư hoặc cam kết số lượng tương tác.</p></form>
+<aside class="card campaign-aside"><h3>Quy trình triển khai</h3><ol><li>Gửi mục tiêu và ngân sách dự kiến.</li><li>Admin kiểm tra nội dung, tài khoản và điều kiện quảng cáo.</li><li>Nhận kế hoạch, dự toán và xác nhận.</li><li>Triển khai qua tài khoản quảng cáo được ủy quyền.</li><li>Theo dõi số liệu thật và báo cáo kết quả.</li></ol><div class="notice">Không bán lượt theo dõi, lượt thích hoặc bình luận giả. Kết quả phụ thuộc nội dung, đối tượng, ngân sách và nền tảng.</div></aside></div>
+<section class="overview-section"><div class="section-head"><div><p class="eyebrow">HISTORY</p><h2>Yêu cầu chiến dịch của bạn</h2></div></div><div class="table-card"><div class="table-scroll"><table><thead><tr><th>Mã</th><th>Nền tảng</th><th>Mục tiêu</th><th>Ngân sách</th><th>Trạng thái</th><th>Phản hồi</th></tr></thead><tbody>{% for r in requests %}<tr><td>#{{r.id}}</td><td>{{platforms[r.platform][0]}}</td><td>{{r.objective}}</td><td>{{'{:,.0f}'.format(r.budget)}}đ</td><td><span class="pill {{r.status}}">{{r.status}}</span></td><td>{{r.admin_note or 'Chưa có'}}</td></tr>{% else %}<tr><td colspan="6" class="empty">Chưa có yêu cầu chiến dịch.</td></tr>{% endfor %}</tbody></table></div></div></section>
+{% endblock %}
