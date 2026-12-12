@@ -137,11 +137,24 @@ def globals_():
 @app.route("/")
 @login_required
 def home():
-    user = conn().execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
-    recent = conn().execute("""SELECT o.*,s.name service_name,s.platform FROM orders o
+    c = conn()
+    user = c.execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
+    recent = c.execute("""SELECT o.*,s.name service_name,s.platform FROM orders o
       JOIN services s ON s.id=o.service_id WHERE o.user_id=? ORDER BY o.id DESC LIMIT 7""",(user["id"],)).fetchall()
-    stats = conn().execute("SELECT status,COUNT(*) n FROM orders WHERE user_id=? GROUP BY status",(user["id"],)).fetchall()
-    return render_template("home.html", user=user, recent=recent, stats=stats)
+    stats = c.execute("SELECT status,COUNT(*) n FROM orders WHERE user_id=? GROUP BY status",(user["id"],)).fetchall()
+    order_summary = c.execute("""SELECT COUNT(*) total_orders,
+      COALESCE(SUM(CASE WHEN status='approved' THEN 1 ELSE 0 END),0) approved_orders,
+      COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END),0) pending_orders,
+      COALESCE(SUM(CASE WHEN status='rejected' THEN 1 ELSE 0 END),0) rejected_orders,
+      COALESCE(SUM(total),0) total_value FROM orders WHERE user_id=?""",(user["id"],)).fetchone()
+    deposit_summary = c.execute("""SELECT COUNT(*) total,
+      COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END),0) pending,
+      COALESCE(SUM(CASE WHEN status='approved' THEN amount ELSE 0 END),0) approved_amount
+      FROM deposits WHERE user_id=?""",(user["id"],)).fetchone()
+    service_count = c.execute("SELECT COUNT(*) FROM services WHERE active=1").fetchone()[0]
+    c.close()
+    return render_template("home.html", user=user, recent=recent, stats=stats,
+      order_summary=order_summary, deposit_summary=deposit_summary, service_count=service_count)
 
 @app.route("/register", methods=["GET","POST"])
 def register():
