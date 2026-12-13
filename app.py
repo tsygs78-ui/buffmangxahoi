@@ -117,6 +117,12 @@ def init_db():
       reference TEXT NOT NULL, amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'unpaid',
       due_date TEXT DEFAULT '', paid_at TEXT DEFAULT '', note TEXT DEFAULT '', created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS refund_requests(
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+      order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id), amount INTEGER NOT NULL,
+      reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', admin_note TEXT DEFAULT '',
+      created_at TEXT NOT NULL, reviewed_at TEXT
+    );
     """)
     service_columns = {row[1] for row in c.execute("PRAGMA table_info(services)").fetchall()}
     for col, definition in [("cost_price", "INTEGER NOT NULL DEFAULT 0"), ("provider_service_code", "TEXT NOT NULL DEFAULT ''"), ("category", "TEXT NOT NULL DEFAULT 'general'")]:
@@ -380,6 +386,26 @@ def accept_keyword_quote(rid):
             c.commit(); flash("Đã xác nhận báo giá và trừ số dư. Admin sẽ triển khai theo phạm vi đã thống nhất.", "success")
     return redirect(url_for("telegram_keywords"))
 
+@app.route("/refund/<int:oid>", methods=["POST"])
+@login_required
+def request_refund(oid):
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    order=c.execute("SELECT * FROM orders WHERE id=? AND user_id=?",(oid,session["uid"])).fetchone()
+    if not order or order["status"]!="approved":
+        c.rollback(); flash("Chỉ có thể yêu cầu hoàn tiền cho đơn đã duyệt và chưa hoàn.","error")
+        return redirect(url_for("account"))
+    reason=request.form.get("reason","").strip()[:500]
+    if len(reason)<5:
+        c.rollback(); flash("Vui lòng ghi rõ lý do hoàn tiền (ít nhất 5 ký tự).","error")
+        return redirect(url_for("account"))
+    try:
+        c.execute("INSERT INTO refund_requests(user_id,order_id,amount,reason,created_at) VALUES(?,?,?,?,?)",
+                  (session["uid"],oid,order["total"],reason,datetime.utcnow().isoformat()))
+        c.commit(); flash("Đã gửi yêu cầu. Số dư chỉ được cộng sau khi Admin duyệt.","success")
+    except sqlite3.IntegrityError:
+        c.rollback(); flash("Đơn này đã có yêu cầu hoàn tiền.","error")
+    return redirect(url_for("account"))
+
 @app.route("/account")
 @login_required
 def account():
@@ -387,7 +413,10 @@ def account():
     deposits=c.execute("SELECT * FROM deposits WHERE user_id=? ORDER BY id DESC LIMIT 10",(session["uid"],)).fetchall()
     ledger=c.execute("SELECT * FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 15",(session["uid"],)).fetchall()
     campaigns=c.execute("SELECT * FROM promotion_requests WHERE user_id=? ORDER BY id DESC LIMIT 10",(session["uid"],)).fetchall()
-    return render_template("account.html",user=user,deposits=deposits,ledger=ledger,campaigns=campaigns)
+    orders=c.execute("SELECT o.*,s.name service_name FROM orders o JOIN services s ON s.id=o.service_id WHERE o.user_id=? ORDER BY o.id DESC LIMIT 30",(session["uid"],)).fetchall()
+    refunds=c.execute("SELECT * FROM refund_requests WHERE user_id=? ORDER BY id DESC",(session["uid"],)).fetchall()
+    refund_by_order={r["order_id"]:r for r in refunds}
+    return render_template("account.html",user=user,deposits=deposits,ledger=ledger,campaigns=campaigns,orders=orders,refund_by_order=refund_by_order)
 
 @app.route("/platform/<key>")
 @login_required
@@ -458,6 +487,7 @@ def admin():
     app_requests=c.execute("SELECT a.*,u.username FROM app_requests a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100").fetchall()
     keyword_requests=c.execute("SELECT k.*,u.username FROM telegram_keyword_requests k JOIN users u ON u.id=k.user_id ORDER BY CASE WHEN k.status='pending' THEN 0 ELSE 1 END,k.id DESC LIMIT 150").fetchall()
     payables=c.execute("SELECT * FROM supplier_payables ORDER BY id DESC LIMIT 100").fetchall()
+    refund_requests=c.execute("SELECT r.*,u.username,o.total order_total,o.target FROM refund_requests r JOIN users u ON u.id=r.user_id JOIN orders o ON o.id=r.order_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 150").fetchall()
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
@@ -465,7 +495,7 @@ def admin():
     c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables)
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests)
 
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
@@ -627,14 +657,46 @@ def admin_upgrade(rid,action):
 @admin_required
 def balance():
     uid=request.form.get("user_id",type=int); amount=request.form.get("amount",type=int)
-    if not uid or amount is None: flash("Thiếu thông tin.", "error")
+    action=request.form.get("action","add"); memo=request.form.get("memo","").strip()[:300]
+    if not uid or amount is None or amount<=0 or action not in ("add","subtract") or len(memo)<5:
+        flash("Chọn thành viên, nhập số tiền dương và ghi rõ lý do (ít nhất 5 ký tự).","error")
+        return redirect(url_for("admin")+"#members-panel")
+    delta=amount if action=="add" else -amount
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    user=c.execute("SELECT id,balance,username FROM users WHERE id=?",(uid,)).fetchone()
+    if not user:
+        c.rollback(); flash("Không tìm thấy thành viên.","error")
+    elif user["balance"]+delta<0:
+        c.rollback(); flash("Không thể trừ tiền vì số dư không đủ.","error")
     else:
-        now=datetime.utcnow().isoformat()
-        c=conn(); c.execute("UPDATE users SET balance=balance+? WHERE id=?",(amount,uid))
-        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
-                  (uid,amount,"admin_adjust","Admin điều chỉnh số dư",now)); c.commit()
-        flash("Đã cập nhật số dư.", "success")
-    return redirect(url_for("admin"))
+        now=datetime.utcnow().isoformat(); c.execute("UPDATE users SET balance=balance+? WHERE id=?",(delta,uid))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",(uid,delta,"admin_credit" if delta>0 else "admin_debit",("Admin cộng tiền: " if delta>0 else "Admin trừ tiền: ")+memo,now))
+        c.commit(); flash(("Đã cộng " if delta>0 else "Đã trừ ")+f"{amount:,.0f}đ cho {user['username']}.","success")
+    return redirect(url_for("admin")+"#members-panel")
+
+@app.route("/admin/refund/<int:rid>/<action>",methods=["POST"])
+@login_required
+@admin_required
+def admin_refund(rid,action):
+    if action not in ("approve","reject"): return "Bad request",400
+    c=conn(); c.execute("BEGIN IMMEDIATE")
+    r=c.execute("SELECT * FROM refund_requests WHERE id=?",(rid,)).fetchone()
+    if not r or r["status"]!="pending":
+        c.rollback(); flash("Yêu cầu hoàn tiền đã được xử lý hoặc không tồn tại.","error")
+        return redirect(url_for("admin")+"#refunds-panel")
+    now=datetime.utcnow().isoformat(); note=request.form.get("admin_note","").strip()[:500]
+    if action=="approve":
+        order=c.execute("SELECT status FROM orders WHERE id=?",(r["order_id"],)).fetchone()
+        if not order or order["status"]!="approved":
+            c.rollback(); flash("Đơn không còn đủ điều kiện hoàn tiền.","error")
+            return redirect(url_for("admin")+"#refunds-panel")
+        c.execute("UPDATE users SET balance=balance+? WHERE id=?",(r["amount"],r["user_id"]))
+        c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",(r["user_id"],r["amount"],"refund",f"Hoàn tiền yêu cầu #{rid} cho đơn #{r['order_id']}",now))
+        c.execute("UPDATE orders SET status='refunded',note=?,updated_at=? WHERE id=?",(("Đã hoàn tiền. "+note)[:500],now,r["order_id"]))
+        c.execute("UPDATE refund_requests SET status='approved',admin_note=?,reviewed_at=? WHERE id=?",(note,now,rid)); msg="Đã duyệt hoàn tiền và cộng lại số dư."
+    else:
+        c.execute("UPDATE refund_requests SET status='rejected',admin_note=?,reviewed_at=? WHERE id=?",(note,now,rid)); msg="Đã từ chối yêu cầu; số dư không thay đổi."
+    c.commit(); flash(msg,"success"); return redirect(url_for("admin")+"#refunds-panel")
 
 @app.route("/admin/service",methods=["POST"])
 @login_required

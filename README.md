@@ -1,34 +1,21 @@
-# ON SOCIAL PRO V10 – Quy trình quản trị mới
+# ON SOCIAL PRO V10.2 — Refund & Admin Balance
 
-## Các phần được bổ sung
-- Danh mục dịch vụ có giá bán, giá vốn, số lượng tối thiểu/tối đa và mã dịch vụ đối tác; Admin có thể thêm, sửa, ẩn/hiện.
-- Luồng đơn dịch vụ: thành viên chọn nền tảng, chọn dịch vụ, nhập liên kết và số lượng; hệ thống kiểm tra giới hạn và số dư, giữ tiền; Admin duyệt hoặc từ chối và hoàn tiền.
-- Top từ khóa Telegram: thành viên gửi từ khóa + liên kết; Admin báo giá; thành viên tự xác nhận; chỉ lúc xác nhận mới trừ số dư; Admin cập nhật tiến độ hoặc từ chối và hoàn tiền.
-- Nhà cung cấp: lưu cấu hình HTTPS, token mã hóa, chỉnh sửa cấu hình, mã dịch vụ trên từng dịch vụ.
-- Sổ công nợ nhà cung cấp nội bộ: ghi mã đối soát, số tiền, hạn thanh toán và đánh dấu đã thanh toán. Sổ này không chứng minh nhà cung cấp đã đồng ý điều khoản trả cuối tháng.
-- Nạp tiền giữ quy tắc 100.000đ–10.000.000đ, QR hết hạn sau 10 phút, Admin xác nhận tiền vào tài khoản mới cộng số dư.
-- Giữ các trang thành viên, quảng cáo, App/Web, đăng nhập và điều hướng 5 mục.
+## Cập nhật
+- Bổ sung quy trình yêu cầu hoàn tiền từ trang Tài khoản cho đơn đã được Admin duyệt.
+- Admin có tab riêng để xem lý do, duyệt hoặc từ chối yêu cầu hoàn tiền.
+- Duyệt hoàn tiền sẽ cộng lại đúng số tiền vào số dư và ghi một dòng vào sổ ledger; đơn chuyển trạng thái `refunded`.
+- Mỗi đơn chỉ tạo được một yêu cầu hoàn tiền (ràng buộc UNIQUE theo order_id); xử lý dùng transaction để tránh duyệt trùng.
+- Admin có thể chọn Cộng tiền hoặc Trừ tiền theo từng thành viên, nhập số tiền dương và bắt buộc ghi lý do. Không cho phép trừ vượt số dư. Mọi điều chỉnh đều ghi lịch sử.
+- Bổ sung giao diện trắng, bảng rõ nét, thẻ quản trị và biểu mẫu tối ưu cho điện thoại.
 
-## Giới hạn tích hợp
-- Không kết nối HQLikes để phân phối lượt theo dõi, tim, bình luận, chia sẻ hoặc thành viên nhân tạo.
-- API provider hiện là cấu hình lưu trữ được mã hóa; chưa có adapter API chính thức nào được xác minh, chưa gửi lệnh ra nhà cung cấp. Không bật provider chưa xác minh.
-- Không thể kiểm tra kết nối thực tế khi chưa có tài liệu API của đối tác hợp lệ, endpoint kiểm tra, quyền truy cập và thông tin xác thực. Không nhập secret vào mã nguồn hoặc gửi qua chat; dùng biến môi trường/secret manager của hosting.
-- SMS OTP quên mật khẩu chưa gửi được nếu chưa cấu hình nhà cung cấp SMS.
-
-## Cài đặt / chạy
-```bash
-pip install -r requirements.txt
-python app.py
-```
-
-Render:
+## Chạy trên Render
 - Build: `pip install -r requirements.txt`
 - Start: `gunicorn app:app`
 - Thiết lập `SECRET_KEY` trong Environment.
-- Cần SQLite persistent disk hoặc PostgreSQL để tránh mất dữ liệu khi redeploy/restart. Sao lưu database trước khi nâng cấp.
-- Đổi mật khẩu admin mặc định ngay sau khi đăng nhập lần đầu: `admin` / `ChangeMe123!`.
+- Dùng persistent disk hoặc PostgreSQL phù hợp để bảo toàn SQLite/database khi deploy.
+- Sao lưu database trước khi cập nhật. `init_db()` sẽ tự tạo bảng `refund_requests` khi ứng dụng khởi động.
 
-## Kiểm thử trong môi trường build
-- `python -m py_compile app.py` đã chạy thành công.
-- Cấu trúc bảng SQLite mới đã được kiểm tra bằng sqlite3.
-- Chưa chạy được kiểm thử Flask end-to-end trong môi trường tạo ZIP do Flask chưa được cài và môi trường không có kết nối tải gói. Hãy cài `requirements.txt` và kiểm thử đăng nhập, tạo đơn, duyệt/hoàn đơn, báo giá Telegram, xác nhận báo giá và nạp QR trên staging trước khi cập nhật website đang chạy.
+## Lưu ý kiểm thử
+Mã Python đã được kiểm tra cú pháp. Môi trường đóng gói hiện không có Flask và không truy cập được package index nên chưa thể chạy Flask test client hoặc xác nhận giao diện trên Render. Cần triển khai staging để kiểm thử đăng nhập, cộng/trừ tiền, yêu cầu hoàn tiền, duyệt hoàn tiền và lịch sử số dư trước khi cập nhật website thật.
+
+Các cấu hình API vẫn chỉ là nơi lưu cấu hình; không có nhà cung cấp nào được xác minh hoặc gửi đơn tự động. Không tích hợp phân phối tương tác nhân tạo.
