@@ -30,3 +30,27 @@
 - Danh mục cũ được ẩn (không xóa bản ghi lịch sử đơn hàng). Khi triển khai, migration V15 tự chạy một lần trên database hiện tại.
 - Mỗi dịch vụ có trang chọn riêng, server/giá/giới hạn do Admin cấu hình, xem tạm tính theo số lượng, ghi chú yêu cầu và xác nhận trước khi gửi.
 - Các yêu cầu chờ Admin duyệt; V15 không kết nối hoặc tự động gửi đơn đến nhà cung cấp. Giá mặc định là 0 cho tới khi Admin cấu hình giá và server.
+
+
+## V16 — API integration settings & data persistence
+- API platform selector supports Đa nền tảng, Facebook, Instagram, TikTok and Telegram.
+- API types: official platform API, authorized partner REST API, OAuth 2.0, webhook and licensed custom API.
+- Provider tokens remain encrypted server-side; token values are never rendered back into the page.
+- Database path can be configured with `DATABASE_PATH` (or `DB_PATH`). Use a persistent mounted disk for this path in production. Set `SECRET_KEY` to a stable secret (or `SECRET_KEY_FILE` to a file on the same persistent disk) so encrypted API tokens remain decryptable after redeploy. Set `BACKUP_DIR` to a persistent backup location as well.
+- SQLite uses WAL and FULL synchronous mode for stronger durability. Existing database is snapshotted before app startup migrations.
+- Admin can download a complete SQLite backup from Admin → Kết nối API → Sao lưu dữ liệu hệ thống. Keep copies off-server too.
+- Refreshing the page or logging out does not erase server-side database records. Deploying to ephemeral storage can still erase them; persistent disk is required.
+
+## V17 — workspace UI & AJAX form actions
+- Admin workspace refreshed with lighter, cleaner card surfaces, improved hierarchy, responsive API provider cards and clearer form grouping.
+- Admin POST forms now submit asynchronously: after the server confirms the save, the dashboard data is refreshed in place without a full page navigation. The current admin section, URL hash and scroll position are retained; a toast reports success or failure.
+- Database persistence remains server-side. This UI behavior does not replace persistent disk configuration, stable SECRET_KEY, or regular off-server backups.
+- Database backup download remains a normal file download and is not intercepted by the asynchronous form handler.
+
+## V18 — API scope, Render health check & backup hardening
+- API scope `all` is a shared configuration label for Facebook, Instagram, TikTok and Telegram. It does not bypass provider compatibility, platform permissions or OAuth scopes; use separate provider records when credentials differ.
+- Added `/health` for Render health checks and a `render.yaml` Blueprint example with a Persistent Disk mounted at `/var/data`, database at `/var/data/onsocial.db`, and backups at `/var/data/backups`.
+- Existing databases are snapshotted before startup migrations using SQLite's online backup API. Manual Admin backup creates a timestamped SQLite snapshot; local retention is limited to the latest 30 snapshots.
+- Important: Render Persistent Disk is required for data to survive restarts/deploys and may incur a plan charge. Local snapshots on the same disk are not off-site disaster recovery. Download copies regularly and store them outside Render. If the app is down, retrieve the existing backup from the mounted disk using Render Shell or restore it through an operator procedure.
+- Keep the original `SECRET_KEY` when restoring a database containing encrypted API credentials. Changing it makes existing encrypted tokens unreadable.
+- This version does not automatically upload backups to an external cloud bucket and does not provide a one-click database restore page. `/health` only reports app/database reachability; it does not repair an outage.

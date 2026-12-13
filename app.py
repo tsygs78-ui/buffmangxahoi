@@ -2,15 +2,20 @@ import os, sqlite3, secrets, hashlib
 from datetime import datetime, timedelta
 from urllib.parse import quote
 from functools import wraps
-from flask import Flask, g, render_template, request, redirect, url_for, session, flash
+from flask import Flask, g, render_template, request, redirect, url_for, session, flash, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from cryptography.fernet import Fernet, InvalidToken
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DB = os.path.join(BASE, "onsocial.db")
+DB = os.environ.get("DATABASE_PATH") or os.environ.get("DB_PATH") or os.path.join(BASE, "onsocial.db")
+DB = os.path.abspath(DB)
+os.makedirs(os.path.dirname(DB), exist_ok=True)
+BACKUP_DIR = os.environ.get("BACKUP_DIR", os.path.join(BASE, "backups"))
+os.makedirs(BACKUP_DIR, exist_ok=True)
 app = Flask(__name__)
 # Keep a stable key between restarts on a persistent deployment. In production, set SECRET_KEY.
-_key_file = os.path.join(BASE, ".secret_key")
+_key_file = os.path.abspath(os.environ.get("SECRET_KEY_FILE", os.path.join(BASE, ".secret_key")))
+os.makedirs(os.path.dirname(_key_file), exist_ok=True)
 if os.environ.get("SECRET_KEY"):
     app.secret_key = os.environ["SECRET_KEY"]
 else:
@@ -37,6 +42,8 @@ PLATFORMS = {
 def conn():
     if "db" not in g:
         g.db = sqlite3.connect(DB)
+        g.db.execute("PRAGMA journal_mode=WAL")
+        g.db.execute("PRAGMA synchronous=FULL")
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys=ON")
     return g.db
@@ -46,7 +53,36 @@ def close_db(_):
     c = g.pop("db", None)
     if c: c.close()
 
+def create_database_backup(prefix="onsocial-backup"):
+    """Create a consistent SQLite snapshot using SQLite's online backup API."""
+    if not os.path.exists(DB) or os.path.getsize(DB) == 0:
+        raise FileNotFoundError("Database chưa tồn tại")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+    target = os.path.join(BACKUP_DIR, f"{prefix}-{stamp}.sqlite3")
+    src = sqlite3.connect(DB, timeout=30)
+    dst = sqlite3.connect(target)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    # Keep the latest 30 local snapshots to avoid filling the persistent disk.
+    backups = sorted((os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR)
+                      if f.endswith(".sqlite3") and f.startswith("onsocial-")),
+                     key=os.path.getmtime, reverse=True)
+    for stale in backups[30:]:
+        try: os.remove(stale)
+        except OSError: pass
+    return target
+
 def init_db():
+    # Snapshot an existing database before schema/catalog migrations.
+    if os.path.exists(DB) and os.path.getsize(DB) > 0:
+        try:
+            create_database_backup("onsocial-before-startup")
+        except Exception as exc:
+            app.logger.exception("Không thể tạo bản sao lưu trước khi migrate: %s", exc)
     c = sqlite3.connect(DB)
     c.executescript("""
     CREATE TABLE IF NOT EXISTS users(
@@ -576,6 +612,30 @@ def admin():
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
     return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests,finance=finance,finance_by_service=finance_by_service,service_servers=service_servers)
 
+@app.route("/admin/backup", methods=["POST"])
+@login_required
+@admin_required
+def download_database_backup():
+    try:
+        target = create_database_backup("onsocial-manual-backup")
+    except Exception:
+        app.logger.exception("Tạo bản sao lưu thủ công thất bại")
+        flash("Không thể tạo bản sao lưu. Hãy kiểm tra dung lượng Persistent Disk và nhật ký Render.", "error")
+        return redirect(url_for("admin") + "#apis-panel")
+    return send_file(target, as_attachment=True, download_name=os.path.basename(target), mimetype="application/vnd.sqlite3")
+
+@app.get("/health")
+def health_check():
+    # Render can use this endpoint to determine whether the service is healthy.
+    try:
+        c = sqlite3.connect(DB, timeout=5)
+        c.execute("SELECT 1").fetchone()
+        c.close()
+        return {"status": "ok", "database": "reachable"}, 200
+    except Exception:
+        app.logger.exception("Health check failed")
+        return {"status": "error", "database": "unavailable"}, 503
+
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
 @admin_required
@@ -587,8 +647,8 @@ def save_api_provider():
     api_style=request.form.get("api_style","custom")
     token=request.form.get("api_token","").strip()
     notes=request.form.get("notes","").strip()[:1000]
-    if not name or key not in PLATFORMS or not base_url.startswith("https://") or api_style not in ("official","custom") or "hqlikes.com" in base_url.lower():
-        flash("API chỉ nhận HTTPS và đối tác hợp lệ; không cấu hình HQLikes để phân phối tương tác nhân tạo.","error")
+    if not name or key not in (*PLATFORMS.keys(), "all") or not base_url.startswith("https://") or api_style not in ("official","partner_rest","oauth2","webhook","custom") or "hqlikes.com" in base_url.lower():
+        flash("Chỉ lưu API HTTPS cho nền tảng/đối tác được phép. Không hỗ trợ API phân phối tương tác giả.","error")
         return redirect(url_for("admin")+"#api-integrations")
     now=datetime.utcnow().isoformat(); c=conn()
     if pid:
