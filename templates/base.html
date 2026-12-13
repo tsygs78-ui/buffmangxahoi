@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>{% block title %}ON SOCIAL PRO{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=18">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=21">
 </head>
 <body>
 <header class="site-header">
@@ -49,7 +49,7 @@
     const form=event.target;
     if(!isAdmin() || !(form instanceof HTMLFormElement) || form.method.toLowerCase()!=='post') return;
     const action=new URL(form.action,location.href);
-    if(action.pathname==='/admin/backup' || form.dataset.nativeSubmit==='true') return;
+    if(action.pathname.startsWith('/admin/backup') || action.pathname==='/admin/restore' || action.pathname==='/admin/restore-site' || form.dataset.nativeSubmit==='true') return;
     event.preventDefault();
     if(form.dataset.saving==='1') return;
     form.dataset.saving='1';
