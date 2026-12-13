@@ -1,3 +1,75 @@
-<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ON SOCIAL</title><link rel="stylesheet" href="{{url_for('static',filename='style.css')}}"></head><body>
-<header class="top"><a class="brand" href="{{url_for('home') if session.get('uid') else url_for('login')}}">ON<span>SOCIAL</span></a><nav>{% if session.get('uid') %}<a href="{{url_for('home')}}">Tổng quan</a><a href="{{url_for('deposit')}}">Nạp tiền</a>{% if session.get('role')=='admin' %}<a href="{{url_for('admin')}}">Quản trị</a>{% endif %}<span class="navuser">{{session.get('username')}}</span><a class="logout" href="{{url_for('logout')}}">Thoát</a>{% else %}<a href="{{url_for('login')}}">Đăng nhập</a>{% endif %}</nav></header>
-<main class="wrap">{% with msgs=get_flashed_messages(with_categories=true) %}{% for cat,msg in msgs %}<div class="flash {{cat}}">{{msg}}</div>{% endfor %}{% endwith %}{% block content %}{% endblock %}</main>{% if session.get('uid') %}<nav class="bottom-nav"><a href="{{url_for('home')}}" class="{{'active' if request.endpoint=='home' else ''}}"><b>⌂</b><span>Trang chủ</span></a><a href="{{url_for('buff')}}" class="{{'active' if request.endpoint in ('buff','platform') else ''}}"><b>✦</b><span>BUFF</span></a><a href="{{url_for('campaign')}}" class="{{'active' if request.endpoint=='campaign' else ''}}"><b>↗</b><span>Quảng cáo</span></a><a href="{{url_for('app_web')}}" class="{{'active' if request.endpoint=='app_web' else ''}}"><b>▣</b><span>App, Web</span></a><a href="{{url_for('account')}}" class="{{'active' if request.endpoint=='account' else ''}}"><b>♙</b><span>Tài khoản</span></a></nav>{% endif %}<footer>ON SOCIAL <span>•</span> Quản lý dịch vụ mạng xã hội <span>•</span> {{current_year}}</footer></body></html>
+
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ON SOCIAL PRO</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<style>
+.top{
+ display:flex;align-items:center;justify-content:space-between;
+ gap:12px;padding:14px 5%;background:#fff;
+ border-bottom:1px solid #eee;flex-wrap:wrap;
+}
+.brand{font-size:23px;font-weight:800;text-decoration:none;color:#172554}
+.brand span{color:#2563eb}
+.top nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top nav a{text-decoration:none;color:#334155;font-weight:600}
+.top .auth-actions{display:flex;gap:8px;align-items:center}
+.auth-actions a{padding:9px 15px;border-radius:9px}
+.auth-actions .login-btn{border:1px solid #2563eb;color:#2563eb}
+.auth-actions .register-btn{background:#2563eb;color:white}
+.bottom-nav{display:none!important}
+@media(max-width:600px){
+ .top{padding:12px}
+ .top nav{gap:8px}
+ .auth-actions a{padding:8px 10px;font-size:13px}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+<a class="brand" href="{{ url_for('home') if session.get('uid') else url_for('login') }}">
+ON<span>SOCIAL</span>
+</a>
+
+<nav>
+{% if session.get('uid') %}
+<a href="{{ url_for('home') }}">Tổng quan</a>
+<a href="{{ url_for('buff') }}">Dịch vụ</a>
+<a href="{{ url_for('campaign') }}">Quảng cáo</a>
+<a href="{{ url_for('app_web') }}">App/Web</a>
+<a href="{{ url_for('deposit') }}">Nạp tiền</a>
+<a href="{{ url_for('account') }}">Tài khoản</a>
+{% if session.get('role')=='admin' %}
+<a href="{{ url_for('admin') }}">Quản trị</a>
+{% endif %}
+<span class="navuser">{{ session.get('username') }}</span>
+<a class="logout" href="{{ url_for('logout') }}">Thoát</a>
+{% else %}
+<div class="auth-actions">
+<a class="login-btn" href="{{ url_for('login') }}">Đăng nhập</a>
+<a class="register-btn" href="{{ url_for('register') }}">Đăng ký</a>
+</div>
+{% endif %}
+</nav>
+</header>
+
+<main class="wrap">
+{% with msgs=get_flashed_messages(with_categories=true) %}
+{% for cat,msg in msgs %}
+<div class="flash {{ cat }}">{{ msg }}</div>
+{% endfor %}
+{% endwith %}
+{% block content %}{% endblock %}
+</main>
+
+<footer>
+ON SOCIAL <span>•</span> Quản lý dịch vụ mạng xã hội
+<span>•</span> {{ current_year }}
+</footer>
+
+</body>
+</html>
