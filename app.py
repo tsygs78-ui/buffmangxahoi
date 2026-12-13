@@ -153,39 +153,55 @@ def init_db():
     if not c.execute("SELECT id FROM users WHERE username='admin'").fetchone():
         c.execute("INSERT INTO users(username,password_hash,role,balance,created_at) VALUES(?,?,?,?,?)",
           ("admin", generate_password_hash("ChangeMe123!"), "admin", 0, datetime.utcnow().isoformat()))
-    # One-time catalogue replacement for V14. Old rows are retained for order history,
-    # but hidden from the customer catalogue. The replacement catalogue contains
-    # legitimate ads, analytics, creator and community-management services only.
+    # V15 catalogue: replace customer-visible V14 entries with detailed, legitimate services.
     catalog_version = c.execute("SELECT value FROM app_settings WHERE key='service_catalog_version'").fetchone()
-    if not catalog_version or catalog_version[0] != '14':
+    if not catalog_version or catalog_version[0] != '15':
         c.execute("UPDATE services SET active=0")
         examples = [
-          ("facebook","Quảng bá bài viết Facebook (Meta Ads)","Thiết lập chiến dịch quảng cáo bài viết tiếp cận đối tượng thật; ngân sách và phạm vi được duyệt trước.",0,1,1000000),
-          ("facebook","Quảng bá Fanpage Facebook","Chiến dịch quảng cáo chính thức để tiếp cận người có khả năng quan tâm Trang.",0,1,1000000),
-          ("facebook","Quản lý bình luận và phản hồi Facebook","Theo dõi, phân loại và hỗ trợ phản hồi bình luận thật theo quyền được cấp.",0,1,100000),
-          ("facebook","Phân tích hiệu quả bài viết Facebook","Báo cáo lượt tiếp cận, tương tác và hiệu quả nội dung từ dữ liệu được phép.",0,1,100000),
-          ("facebook","Quản lý nội dung và livestream Facebook","Lập kế hoạch nội dung, điều phối và kiểm duyệt livestream.",0,1,100000),
-          ("facebook","Phát triển cộng đồng nhóm Facebook","Tư vấn nội quy, nội dung và hoạt động để phát triển thành viên tự nguyện.",0,1,100000),
-          ("instagram","Quảng bá bài viết Instagram","Chiến dịch quảng cáo chính thức cho bài đăng Instagram.",0,1,1000000),
-          ("instagram","Quảng bá Reels Instagram","Thiết lập quảng cáo Reels tiếp cận người xem thật.",0,1,1000000),
-          ("instagram","Chiến dịch Creator / Influencer Instagram","Kết nối nhà sáng tạo phù hợp và triển khai nội dung tài trợ minh bạch.",0,1,100000),
-          ("instagram","Quản lý Story và nội dung Instagram","Lập lịch, quản lý nội dung và tối ưu chất lượng Story.",0,1,100000),
-          ("instagram","Phân tích Instagram Insights","Tổng hợp dữ liệu tài khoản được chủ sở hữu ủy quyền.",0,1,100000),
-          ("instagram","Quản lý bình luận Instagram","Theo dõi và hỗ trợ phản hồi tương tác thật.",0,1,100000),
-          ("tiktok","Quảng cáo video TikTok (Spark Ads)","Quảng bá video qua công cụ quảng cáo TikTok được cấp quyền.",0,1,1000000),
-          ("tiktok","Quảng bá kênh TikTok","Tư vấn và triển khai chiến dịch tiếp cận người xem phù hợp.",0,1,1000000),
-          ("tiktok","Chiến dịch TikTok Creator","Hợp tác nhà sáng tạo nội dung và báo cáo kết quả chiến dịch.",0,1,100000),
-          ("tiktok","Quản lý bình luận video TikTok","Kiểm duyệt và hỗ trợ phản hồi bình luận thật.",0,1,100000),
-          ("tiktok","Phân tích hiệu quả video TikTok","Báo cáo dữ liệu lượt xem, thời lượng xem và hiệu quả nội dung.",0,1,100000),
-          ("tiktok","Quản lý livestream TikTok","Hỗ trợ kịch bản, kiểm duyệt và vận hành livestream.",0,1,100000),
-          ("telegram","Quảng bá kênh Telegram","Giới thiệu kênh tới cộng đồng phù hợp qua hình thức quảng bá minh bạch.",0,1,100000),
-          ("telegram","Phát triển thành viên Telegram tự nguyện","Tư vấn nội dung và hoạt động thu hút thành viên thật, tự nguyện.",0,1,100000),
-          ("telegram","Quản lý nhóm và kiểm duyệt Telegram","Thiết lập nội quy, phân quyền quản trị và kiểm duyệt cộng đồng.",0,1,100000),
-          ("telegram","Thiết lập Bot và tự động hóa quản trị","Cấu hình bot quản lý theo quyền quản trị viên cấp.",0,1,100000),
-          ("telegram","Tối ưu từ khóa kênh Telegram","Tư vấn nội dung, từ khóa và khả năng được tìm thấy của kênh.",0,1,100000),
+          # Facebook — services corresponding to requested categories, delivered through
+          # official ads, content operations, moderation and real audience analytics.
+          ("facebook","Quảng bá bài viết Facebook","Thiết lập chiến dịch Meta Ads cho bài viết, tiếp cận người dùng thật.",0,1,1000000),
+          ("facebook","Chiến dịch tương tác bài viết Facebook","Tối ưu nội dung và quảng cáo để khuyến khích tương tác tự nhiên.",0,1,1000000),
+          ("facebook","Quản lý và phản hồi bình luận Facebook","Theo dõi, phân loại và phản hồi bình luận thật theo quyền được cấp.",0,1,100000),
+          ("facebook","Quảng cáo tăng nhận diện Fanpage","Chiến dịch quảng cáo chính thức nhằm tăng khả năng khám phá Trang.",0,1,1000000),
+          ("facebook","Chiến dịch thu hút người theo dõi Trang","Quảng bá Trang tới nhóm đối tượng phù hợp; không mua người theo dõi ảo.",0,1,1000000),
+          ("facebook","Phát triển thương hiệu trang cá nhân","Tư vấn nội dung, định vị hồ sơ và kế hoạch phát triển người xem thật.",0,1,100000),
+          ("facebook","Phát triển cộng đồng nhóm Facebook","Xây dựng nội dung, hoạt động và quy trình thu hút thành viên tự nguyện.",0,1,100000),
+          ("facebook","Kiểm duyệt và chăm sóc bình luận Facebook","Quản lý hội thoại, lọc spam và hỗ trợ chăm sóc khách hàng.",0,1,100000),
+          ("facebook","Quản lý danh tiếng và đánh giá Trang","Theo dõi phản hồi khách hàng và hỗ trợ quy trình xử lý đánh giá minh bạch.",0,1,100000),
+          ("facebook","Quảng bá và phân phối nội dung Facebook","Lập kế hoạch phân phối nội dung qua các kênh quảng cáo hợp lệ.",0,1,1000000),
+          ("facebook","Vận hành và kiểm duyệt livestream Facebook","Chuẩn bị kịch bản, điều phối và kiểm duyệt phiên phát trực tiếp.",0,1,100000),
+          ("facebook","Quảng cáo video Facebook","Thiết lập chiến dịch video ads và báo cáo lượt xem thực tế.",0,1,1000000),
+          ("facebook","Sản xuất và tối ưu Story Facebook","Thiết kế, lên lịch và tối ưu nội dung Story.",0,1,100000),
+          ("facebook","Gói nội dung và quảng cáo Facebook nâng cao","Gói triển khai nội dung kết hợp quảng cáo, có báo cáo hiệu quả.",0,1,1000000),
+          ("facebook","Gói chăm sóc hội thoại Facebook nâng cao","Thiết lập quy trình chăm sóc, phản hồi và phân loại bình luận.",0,1,100000),
+          # Instagram
+          ("instagram","Quảng bá bài viết Instagram","Chạy quảng cáo bài viết Instagram tới đối tượng thật.",0,1,1000000),
+          ("instagram","Chiến dịch phát triển người theo dõi Instagram","Tối ưu hồ sơ và quảng bá nội dung để thu hút người theo dõi tự nguyện.",0,1,1000000),
+          ("instagram","Quản lý bình luận Instagram","Theo dõi, phân loại và phản hồi bình luận thật.",0,1,100000),
+          ("instagram","Quảng cáo lượt xem video Instagram","Quảng bá Reels/video qua công cụ quảng cáo chính thức.",0,1,1000000),
+          ("instagram","Phân phối lại nội dung Instagram","Tư vấn chiến lược chia sẻ lại nội dung và hợp tác nhà sáng tạo.",0,1,100000),
+          ("instagram","Sản xuất và tối ưu Story Instagram","Thiết kế Story, lập lịch và tối ưu nội dung.",0,1,100000),
+          ("instagram","Vận hành livestream Instagram","Hỗ trợ kịch bản, kiểm duyệt và quảng bá livestream.",0,1,100000),
+          # TikTok
+          ("tiktok","Quảng bá video TikTok","Chạy chiến dịch quảng cáo video tới người xem thật.",0,1,1000000),
+          ("tiktok","Chiến dịch phát triển kênh TikTok","Tư vấn định hướng kênh và quảng bá để thu hút người theo dõi tự nguyện.",0,1,1000000),
+          ("tiktok","Quản lý bình luận video TikTok","Kiểm duyệt, phân loại và hỗ trợ phản hồi bình luận.",0,1,100000),
+          ("tiktok","TikTok video views campaign","Thiết lập quảng cáo video và đo lường lượt xem thực tế.",0,1,1000000),
+          ("tiktok","Quảng bá chia sẻ video TikTok","Phân phối nội dung qua quảng cáo và hợp tác nhà sáng tạo.",0,1,1000000),
+          ("tiktok","Vận hành livestream TikTok","Hỗ trợ kịch bản, điều phối và kiểm duyệt livestream.",0,1,100000),
+          ("tiktok","Chăm sóc tương tác TikTok","Quản lý bình luận, câu hỏi và phản hồi từ người xem thật.",0,1,100000),
+          ("tiktok","Tối ưu nội dung lưu video TikTok","Tư vấn nội dung hữu ích, cấu trúc video và lời kêu gọi lưu tự nhiên.",0,1,100000),
+          ("tiktok","Tối ưu tải xuống và chia sẻ video TikTok","Tư vấn định dạng, bản quyền và khả năng chia sẻ nội dung.",0,1,100000),
+          ("tiktok","Chiến lược tái sử dụng nội dung TikTok","Lên kế hoạch tái biên tập và phân phối lại nội dung.",0,1,100000),
+          ("tiktok","Quảng bá livestream TikTok","Thiết lập quảng cáo và kế hoạch thu hút người xem thật.",0,1,1000000),
+          ("tiktok","Kiểm duyệt bình luận livestream TikTok","Lọc spam, quản lý câu hỏi và hỗ trợ tương tác trực tiếp.",0,1,100000),
+          ("tiktok","Quảng bá sự kiện LIVE/PK TikTok","Truyền thông sự kiện LIVE/PK; không can thiệp điểm số hoặc lượt tặng ảo.",0,1,1000000),
+          # Telegram
+          ("telegram","Phát triển thành viên Telegram tự nguyện","Quảng bá kênh và tối ưu nội dung để thu hút thành viên thật, tự nguyện.",0,1,1000000),
         ]
         c.executemany("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)", examples)
-        c.execute("INSERT INTO app_settings(key,value) VALUES('service_catalog_version','14') ON CONFLICT(key) DO UPDATE SET value='14'")
+        c.execute("INSERT INTO app_settings(key,value) VALUES('service_catalog_version','15') ON CONFLICT(key) DO UPDATE SET value='15'")
     c.commit(); c.close()
 
 def login_required(f):
@@ -477,6 +493,7 @@ def order():
     sid=request.form.get("service_id",type=int); qty=request.form.get("quantity",type=int)
     server_id=request.form.get("server_id",type=int)
     target=request.form.get("target","").strip()
+    note=request.form.get("customer_note","").strip()[:1000]
     c=conn()
     s=c.execute("SELECT * FROM services WHERE id=? AND active=1",(sid,)).fetchone() if sid else None
     server=c.execute("SELECT * FROM service_servers WHERE id=? AND service_id=? AND active=1",(server_id,sid)).fetchone() if server_id and sid else None
@@ -494,8 +511,8 @@ def order():
         return redirect(request.referrer or url_for("home"))
     now=datetime.utcnow().isoformat()
     c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,session["uid"]))
-    c.execute("INSERT INTO orders(user_id,service_id,target,quantity,total,status,created_at,updated_at,unit_price_snapshot,unit_cost_snapshot,server_code_snapshot) VALUES(?,?,?,?,?,'pending',?,?,?,?,?)",
-              (session["uid"],sid,target,qty,total,now,now,unit_price,unit_cost,(server["server_code"] if server else "Mặc định")))
+    c.execute("INSERT INTO orders(user_id,service_id,target,quantity,total,status,note,created_at,updated_at,unit_price_snapshot,unit_cost_snapshot,server_code_snapshot) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,?)",
+              (session["uid"],sid,target,qty,total,note,now,now,unit_price,unit_cost,(server["server_code"] if server else "Mặc định")))
     c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
               (session["uid"],-total,"hold","Giữ tiền chờ duyệt đơn",now))
     c.commit(); flash("Đã gửi đơn. Số dư được giữ trong lúc chờ Admin duyệt.", "success")

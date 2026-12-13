@@ -24,3 +24,9 @@
 - Chạy `python -m py_compile app.py`.
 - Kiểm tra render template bằng Flask test client sau khi cài `requirements.txt`.
 - Kiểm thử staging các luồng đăng nhập, nạp tiền, số dư, đặt yêu cầu, duyệt, hoàn tiền và báo cáo trước khi đưa production.
+
+## V15 — cập nhật danh mục và biểu mẫu yêu cầu
+- Thay danh mục V14 bằng danh mục V15 gồm 36 dịch vụ quảng cáo, nội dung, chăm sóc và phân tích cộng đồng hợp lệ cho Facebook, Instagram, TikTok và Telegram.
+- Danh mục cũ được ẩn (không xóa bản ghi lịch sử đơn hàng). Khi triển khai, migration V15 tự chạy một lần trên database hiện tại.
+- Mỗi dịch vụ có trang chọn riêng, server/giá/giới hạn do Admin cấu hình, xem tạm tính theo số lượng, ghi chú yêu cầu và xác nhận trước khi gửi.
+- Các yêu cầu chờ Admin duyệt; V15 không kết nối hoặc tự động gửi đơn đến nhà cung cấp. Giá mặc định là 0 cho tới khi Admin cấu hình giá và server.
