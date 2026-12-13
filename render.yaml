@@ -5,14 +5,10 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app
     healthCheckPath: /health
-    disk:
-      name: onsocial-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: DATABASE_PATH
-        value: /var/data/onsocial.db
+        value: /opt/render/project/src/onsocial.db
       - key: BACKUP_DIR
-        value: /var/data/backups
+        value: /opt/render/project/src/backups
       - key: SECRET_KEY
         generateValue: true

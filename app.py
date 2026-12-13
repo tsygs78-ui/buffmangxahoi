@@ -4,7 +4,10 @@ from urllib.parse import quote
 from functools import wraps
 from flask import Flask, g, render_template, request, redirect, url_for, session, flash, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
+import tempfile, threading, time, zipfile, json, hashlib, pathlib
 from cryptography.fernet import Fernet, InvalidToken
+from drive_backup import upload_backup, list_backups, download_backup, drive_is_configured, drive_service_email, DriveBackupError
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.environ.get("DATABASE_PATH") or os.environ.get("DB_PATH") or os.path.join(BASE, "onsocial.db")
@@ -13,6 +16,7 @@ os.makedirs(os.path.dirname(DB), exist_ok=True)
 BACKUP_DIR = os.environ.get("BACKUP_DIR", os.path.join(BASE, "backups"))
 os.makedirs(BACKUP_DIR, exist_ok=True)
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
 # Keep a stable key between restarts on a persistent deployment. In production, set SECRET_KEY.
 _key_file = os.path.abspath(os.environ.get("SECRET_KEY_FILE", os.path.join(BASE, ".secret_key")))
 os.makedirs(os.path.dirname(_key_file), exist_ok=True)
@@ -75,6 +79,244 @@ def create_database_backup(prefix="onsocial-backup"):
         try: os.remove(stale)
         except OSError: pass
     return target
+
+
+def create_full_site_backup():
+    """Create a verifiable full-site package: source, templates, assets, DB snapshot and available uploads.
+    Secret environment values are included only as a Fernet-encrypted bundle when BACKUP_ENCRYPTION_KEY is set.
+    """
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+    target = os.path.join(BACKUP_DIR, f"onsocial-full-site-{stamp}.zip")
+    db_snapshot = create_database_backup("onsocial-full-site-db")
+    included = []
+    excluded_dirs = {".git", ".venv", "venv", "__pycache__", "node_modules", "backups", ".pytest_cache"}
+    excluded_names = {".env", ".secret_key", "onsocial.db", "onsocial.db-wal", "onsocial.db-shm"}
+    root_files = {"app.py", "drive_backup.py", "site_backup.py", "requirements.txt", "Procfile", "render.yaml", "README.md", "runtime.txt"}
+    upload_roots = []
+    configured_upload = os.environ.get("UPLOAD_DIR") or os.environ.get("UPLOAD_FOLDER")
+    if configured_upload:
+        upload_roots.append(os.path.abspath(configured_upload))
+    upload_roots.extend([os.path.join(BASE, "uploads"), os.path.join(BASE, "instance", "uploads"), os.path.join(BASE, "static", "uploads")])
+    upload_roots = list(dict.fromkeys(x for x in upload_roots if os.path.isdir(x)))
+    hashes = {}
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        # Include the app's source and deployment descriptors, not runtime caches or secrets.
+        for name in sorted(os.listdir(BASE)):
+            full = os.path.join(BASE, name)
+            if os.path.isfile(full) and name in root_files:
+                archive.write(full, "source/" + name)
+                included.append("source/" + name)
+            elif os.path.isdir(full) and name in {"templates", "static"}:
+                for current, dirs, files in os.walk(full):
+                    dirs[:] = [d for d in dirs if d not in excluded_dirs]
+                    for filename in files:
+                        if filename in excluded_names or filename.endswith((".pyc", ".sqlite3", ".db")):
+                            continue
+                        src = os.path.join(current, filename)
+                        rel = os.path.relpath(src, BASE).replace(os.sep, "/")
+                        arc = "source/" + rel
+                        archive.write(src, arc); included.append(arc)
+        # Preserve user-uploaded assets if an upload directory is configured or present.
+        for upload_root in upload_roots:
+            for current, dirs, files in os.walk(upload_root):
+                dirs[:] = [d for d in dirs if d not in excluded_dirs]
+                for filename in files:
+                    src = os.path.join(current, filename)
+                    rel = os.path.relpath(src, upload_root).replace(os.sep, "/")
+                    arc = "uploads/" + os.path.basename(upload_root) + "/" + rel
+                    archive.write(src, arc); included.append(arc)
+        archive.write(db_snapshot, "data/database.sqlite3")
+        included.append("data/database.sqlite3")
+        # Preserve encryption compatibility without ever putting credentials in clear text.
+        secret_names = ["SECRET_KEY", "GOOGLE_SERVICE_ACCOUNT_JSON", "GOOGLE_DRIVE_FOLDER_ID"]
+        secret_values = {k: os.environ[k] for k in secret_names if os.environ.get(k)}
+        if not secret_values and not os.environ.get("SECRET_KEY") and os.path.exists(_key_file):
+            try:
+                secret_values["SECRET_KEY"] = open(_key_file, encoding="utf-8").read().strip()
+            except OSError:
+                pass
+        encryption_key = os.environ.get("BACKUP_ENCRYPTION_KEY", "").strip()
+        secrets_status = "excluded_no_encryption_key"
+        if secret_values and encryption_key:
+            try:
+                secret_cipher = Fernet(encryption_key.encode())
+                encrypted = secret_cipher.encrypt(json.dumps(secret_values).encode())
+                archive.writestr("secure/secrets.json.fernet", encrypted)
+                included.append("secure/secrets.json.fernet")
+                secrets_status = "encrypted"
+            except Exception as exc:
+                app.logger.warning("Không thể mã hóa gói bí mật trong full backup: %s", exc)
+                secrets_status = "encryption_failed_excluded"
+        hashes = {name: hashlib.sha256(archive.read(name)).hexdigest() for name in included}
+        manifest = {
+            "product": "ON SOCIAL PRO", "format_version": 1,
+            "created_at_utc": datetime.utcnow().isoformat() + "Z",
+            "database_included": True, "source_included": True,
+            "uploads_included": bool(upload_roots), "upload_directories": [os.path.basename(x) for x in upload_roots],
+            "encrypted_secrets": secrets_status,
+            "restore_note": "Restore source by redeploying source/ files; restore database via Admin full-site restore or manual SQLite restore.",
+            "files": sorted(included), "sha256": hashes
+        }
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    try:
+        os.remove(db_snapshot)
+    except OSError:
+        pass
+    # Keep the latest 7 full-site packages locally; off-site copies remain in Drive.
+    old = sorted((os.path.join(BACKUP_DIR, f) for f in os.listdir(BACKUP_DIR)
+                  if f.startswith("onsocial-full-site-") and f.endswith(".zip")), key=os.path.getmtime, reverse=True)
+    for stale in old[7:]:
+        try: os.remove(stale)
+        except OSError: pass
+    return target
+
+
+def validate_full_site_archive(path):
+    with zipfile.ZipFile(path, "r") as archive:
+        entries = archive.infolist()
+        names = {item.filename for item in entries}
+        if len(entries) > 10000 or sum(item.file_size for item in entries) > 500 * 1024 * 1024:
+            raise ValueError("Gói sao lưu vượt giới hạn kích thước an toàn.")
+        if "manifest.json" not in names or "data/database.sqlite3" not in names:
+            raise ValueError("Gói sao lưu thiếu manifest hoặc database.")
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+        if manifest.get("product") != "ON SOCIAL PRO" or not manifest.get("source_included"):
+            raise ValueError("Gói không phải bản sao lưu đầy đủ ON SOCIAL PRO hợp lệ.")
+        checksums = manifest.get("sha256") or {}
+        for member, expected in checksums.items():
+            if member not in names or hashlib.sha256(archive.read(member)).hexdigest() != expected:
+                raise ValueError("Gói sao lưu không khớp checksum: " + str(member))
+        db_bytes = archive.read("data/database.sqlite3")
+    fd, candidate = tempfile.mkstemp(prefix="onsocial-full-restore-", suffix=".sqlite3", dir=os.path.dirname(DB))
+    with os.fdopen(fd, "wb") as out:
+        out.write(db_bytes)
+    check = sqlite3.connect(candidate)
+    try:
+        result = check.execute("PRAGMA integrity_check").fetchone()
+        tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not result or result[0] != "ok" or not {"users", "services"}.issubset(tables):
+            raise ValueError("Database trong gói sao lưu bị lỗi hoặc không đúng cấu trúc.")
+    except Exception:
+        try: os.remove(candidate)
+        except OSError: pass
+        raise
+    finally:
+        check.close()
+    return candidate
+
+
+_backup_lock = threading.Lock()
+
+def run_hourly_backup_if_due():
+    """Create one local and one Drive snapshot per UTC hour across workers."""
+    hour = datetime.utcnow().strftime("%Y-%m-%d-%H")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    local_marker = os.path.join(BACKUP_DIR, ".hourly-local-" + hour)
+    cloud_marker = os.path.join(BACKUP_DIR, ".hourly-drive-" + hour)
+    lock_path = local_marker + ".lock"
+    with _backup_lock:
+        try:
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            # Recover a stale lock left by a process that was terminated mid-backup.
+            try:
+                if time.time() - os.path.getmtime(lock_path) > 600:
+                    os.remove(lock_path)
+                    lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                else:
+                    return
+            except (OSError, FileExistsError):
+                return
+        os.close(lock_fd)
+        try:
+            target = None
+            try:
+                if not os.path.exists(local_marker):
+                    target = create_database_backup("onsocial-hourly")
+                    temp_marker = local_marker + ".tmp"
+                    with open(temp_marker, "w", encoding="utf-8") as marker_file:
+                        marker_file.write(target)
+                    os.replace(temp_marker, local_marker)
+                else:
+                    with open(local_marker, encoding="utf-8") as marker_file:
+                        saved = marker_file.read().strip()
+                    if saved and os.path.exists(saved):
+                        target = saved
+            except Exception:
+                app.logger.exception("Sao lưu cục bộ theo giờ thất bại")
+                return
+            if not drive_is_configured() or os.path.exists(cloud_marker) or not target:
+                return
+            try:
+                uploaded = upload_backup(target)
+                temp_marker = cloud_marker + ".tmp"
+                with open(temp_marker, "w", encoding="utf-8") as marker_file:
+                    marker_file.write(uploaded.get("id", "uploaded"))
+                os.replace(temp_marker, cloud_marker)
+                app.logger.info("Đã sao lưu Google Drive theo giờ: %s", uploaded.get("name", os.path.basename(target)))
+            except Exception:
+                app.logger.exception("Sao lưu Google Drive theo giờ thất bại; sẽ thử lại ở request sau")
+        finally:
+            try: os.remove(lock_path)
+            except OSError: pass
+
+
+@app.before_request
+def hourly_backup_hook():
+    # On Render Free this also catches up on the first request after the instance wakes.
+    if os.path.exists(DB) and os.path.getsize(DB) > 0:
+        run_hourly_backup_if_due()
+        run_daily_full_site_backup_if_due()
+
+_daily_site_lock = threading.Lock()
+def run_daily_full_site_backup_if_due():
+    """One full-site archive per UTC day; retry Drive upload until successful."""
+    day = datetime.utcnow().strftime("%Y-%m-%d")
+    marker = os.path.join(BACKUP_DIR, ".daily-full-site-" + day)
+    lock = os.path.join(BACKUP_DIR, ".daily-full-site.lock")
+    with _daily_site_lock:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > 900:
+                    os.remove(lock)
+                    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                else:
+                    return
+            except OSError:
+                return
+        os.close(fd)
+        try:
+            package = None
+            if os.path.exists(marker):
+                try:
+                    with open(marker, encoding="utf-8") as f:
+                        saved = f.read().strip()
+                    if saved and os.path.exists(saved):
+                        package = saved
+                except OSError:
+                    package = None
+            if not package:
+                package = create_full_site_backup()
+                temp = marker + ".tmp"
+                with open(temp, "w", encoding="utf-8") as f:
+                    f.write(package)
+                os.replace(temp, marker)
+            cloud_marker = marker + ".drive"
+            if drive_is_configured() and not os.path.exists(cloud_marker):
+                uploaded = upload_backup(package)
+                with open(cloud_marker + ".tmp", "w", encoding="utf-8") as f:
+                    f.write(uploaded.get("id", "uploaded"))
+                os.replace(cloud_marker + ".tmp", cloud_marker)
+                app.logger.info("Đã tải full-site backup lên Drive: %s", uploaded.get("name", os.path.basename(package)))
+        except Exception:
+            app.logger.exception("Sao lưu toàn bộ website thất bại; hệ thống sẽ thử lại")
+        finally:
+            try: os.remove(lock)
+            except OSError: pass
+
 
 def init_db():
     # Snapshot an existing database before schema/catalog migrations.
@@ -576,6 +818,30 @@ def upgrade():
     c.commit(); flash("Yêu cầu nâng cấp đã gửi, chờ Admin duyệt.", "success")
     return redirect(url_for("platform",key=key))
 
+def safe_drive_backup_list():
+    if not drive_is_configured(): return []
+    try: return list_backups(15)
+    except Exception:
+        app.logger.exception("Không lấy được danh sách backup Google Drive")
+        return []
+
+@app.get("/admin/revision")
+@login_required
+@admin_required
+def admin_revision():
+    """Cheap database-file revision token used by the Admin live refresh poller."""
+    paths = [DB, DB + "-wal"]
+    parts = []
+    for path in paths:
+        try:
+            stat = os.stat(path)
+            parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{path}:missing")
+    token = hashlib.sha256("|".join(parts).encode()).hexdigest()[:20]
+    return {"revision": token, "server_time": datetime.utcnow().isoformat() + "Z"}
+
+
 @app.route("/admin")
 @login_required
 @admin_required
@@ -610,7 +876,7 @@ def admin():
     c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests,finance=finance,finance_by_service=finance_by_service,service_servers=service_servers)
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests,finance=finance,finance_by_service=finance_by_service,service_servers=service_servers,drive_backup_configured=drive_is_configured(),drive_service_email=drive_service_email(),drive_backups=safe_drive_backup_list())
 
 @app.route("/admin/backup", methods=["POST"])
 @login_required
@@ -623,6 +889,168 @@ def download_database_backup():
         flash("Không thể tạo bản sao lưu. Hãy kiểm tra dung lượng Persistent Disk và nhật ký Render.", "error")
         return redirect(url_for("admin") + "#apis-panel")
     return send_file(target, as_attachment=True, download_name=os.path.basename(target), mimetype="application/vnd.sqlite3")
+
+@app.route("/admin/backup/google-drive", methods=["POST"])
+@login_required
+@admin_required
+def upload_backup_to_google_drive():
+    try:
+        target = create_database_backup("onsocial-drive-manual")
+        uploaded = upload_backup(target)
+        flash("Đã tải bản sao lưu lên Google Drive: " + uploaded.get("name", os.path.basename(target)), "success")
+    except Exception as exc:
+        app.logger.exception("Tải bản sao lưu lên Google Drive thất bại")
+        flash("Không thể sao lưu lên Google Drive: " + str(exc), "error")
+    return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/backup/site", methods=["POST"])
+@login_required
+@admin_required
+def download_full_site_backup():
+    try:
+        target = create_full_site_backup()
+        return send_file(target, as_attachment=True, download_name=os.path.basename(target), mimetype="application/zip")
+    except Exception as exc:
+        app.logger.exception("Tạo full-site backup thất bại")
+        flash("Không thể tạo bản sao lưu toàn bộ website: " + str(exc), "error")
+        return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/backup/site/google-drive", methods=["POST"])
+@login_required
+@admin_required
+def upload_full_site_backup_to_drive():
+    try:
+        target = create_full_site_backup()
+        uploaded = upload_backup(target)
+        flash("Đã tải bản sao lưu toàn bộ website lên Google Drive: " + uploaded.get("name", os.path.basename(target)), "success")
+    except Exception as exc:
+        app.logger.exception("Tải full-site backup lên Drive thất bại")
+        flash("Không thể tải full-site backup lên Drive: " + str(exc), "error")
+    return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/backup/site/google-drive/<file_id>", methods=["GET"])
+@login_required
+@admin_required
+def download_full_site_backup_from_drive(file_id):
+    try:
+        content = download_backup(file_id)
+        fd, path = tempfile.mkstemp(prefix="onsocial-full-site-drive-", suffix=".zip", dir=BACKUP_DIR)
+        with os.fdopen(fd, "wb") as out:
+            out.write(content)
+        candidate = validate_full_site_archive(path)
+        try: os.remove(candidate)
+        except OSError: pass
+        return send_file(path, as_attachment=True, download_name=os.path.basename(path), mimetype="application/zip")
+    except Exception as exc:
+        app.logger.exception("Tải full-site backup Drive thất bại")
+        flash("Không thể tải gói sao lưu toàn bộ website: " + str(exc), "error")
+        return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/restore-site", methods=["POST"])
+@login_required
+@admin_required
+def restore_full_site_backup():
+    upload = request.files.get("site_backup_file")
+    if not upload or not upload.filename or not secure_filename(upload.filename).lower().endswith(".zip"):
+        flash("Hãy chọn file full-site backup .zip hợp lệ.", "error")
+        return redirect(url_for("admin") + "#apis-panel")
+    fd, archive_path = tempfile.mkstemp(prefix="onsocial-site-restore-upload-", suffix=".zip", dir=BACKUP_DIR)
+    os.close(fd)
+    candidate = None
+    try:
+        upload.save(archive_path)
+        candidate = validate_full_site_archive(archive_path)
+        if os.path.exists(DB) and os.path.getsize(DB) > 0:
+            safety = create_database_backup("onsocial-before-full-restore")
+            if drive_is_configured():
+                try: upload_backup(safety)
+                except Exception: app.logger.exception("Không upload được safety backup trước full restore")
+        active = g.pop("db", None)
+        if active: active.close()
+        os.replace(candidate, DB)
+        candidate = None
+        flash("Đã khôi phục database từ gói full-site. Mã nguồn/giao diện nằm trong ZIP; hãy giải nén source/ và triển khai lại qua GitHub/Render để khôi phục phiên bản mã nguồn.", "success")
+    except Exception as exc:
+        app.logger.exception("Khôi phục full-site backup thất bại")
+        flash("Không thể khôi phục gói full-site: " + str(exc), "error")
+    finally:
+        for path in (archive_path, candidate):
+            if path:
+                try:
+                    if os.path.exists(path): os.remove(path)
+                except OSError: pass
+    return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/backup/google-drive/<file_id>", methods=["GET"])
+@login_required
+@admin_required
+def download_google_drive_backup(file_id):
+    try:
+        content = download_backup(file_id)
+        # Validate SQLite bytes before offering the file for download.
+        fd, path = tempfile.mkstemp(prefix="onsocial-drive-download-", suffix=".sqlite3", dir=BACKUP_DIR)
+        with os.fdopen(fd, "wb") as output: output.write(content)
+        check = sqlite3.connect(path)
+        try:
+            result = check.execute("PRAGMA integrity_check").fetchone()
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not result or result[0] != "ok" or "users" not in tables or "services" not in tables:
+                raise ValueError("File trên Drive không phải bản sao lưu ON SOCIAL PRO hợp lệ.")
+        finally: check.close()
+        return send_file(path, as_attachment=True, download_name=os.path.basename(path), mimetype="application/vnd.sqlite3")
+    except Exception as exc:
+        app.logger.exception("Tải bản sao lưu Drive thất bại")
+        flash("Không thể tải bản sao lưu Drive: " + str(exc), "error")
+        return redirect(url_for("admin") + "#apis-panel")
+
+@app.route("/admin/restore", methods=["POST"])
+@login_required
+@admin_required
+def restore_database_backup():
+    upload = request.files.get("backup_file")
+    if not upload or not upload.filename:
+        flash("Bạn chưa chọn file sao lưu .sqlite3.", "error")
+        return redirect(url_for("admin") + "#apis-panel")
+    filename = secure_filename(upload.filename).lower()
+    if not filename.endswith((".sqlite3", ".db", ".sqlite")):
+        flash("Chỉ chấp nhận file sao lưu SQLite (.sqlite3, .db, .sqlite).", "error")
+        return redirect(url_for("admin") + "#apis-panel")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    fd, candidate = tempfile.mkstemp(prefix="onsocial-restore-check-", suffix=".sqlite3", dir=BACKUP_DIR)
+    os.close(fd)
+    try:
+        upload.save(candidate)
+        check = sqlite3.connect(candidate, timeout=15)
+        try:
+            result = check.execute("PRAGMA integrity_check").fetchone()
+            if not result or result[0] != "ok":
+                raise ValueError("File sao lưu bị lỗi hoặc không phải cơ sở dữ liệu SQLite hợp lệ.")
+            tables = {r[0] for r in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "users" not in tables or "services" not in tables:
+                raise ValueError("File không đúng cấu trúc dữ liệu ON SOCIAL PRO.")
+        finally:
+            check.close()
+        # Keep a safety snapshot of the live database before replacing it.
+        if os.path.exists(DB) and os.path.getsize(DB) > 0:
+            safety_copy = create_database_backup("onsocial-before-restore")
+            if drive_is_configured():
+                try:
+                    upload_backup(safety_copy)
+                except Exception:
+                    app.logger.exception("Không tải được bản trước khôi phục lên Google Drive")
+        active = g.pop("db", None)
+        if active:
+            active.close()
+        os.replace(candidate, DB)
+        flash("Đã khôi phục dữ liệu thành công. Hãy đăng nhập lại nếu phiên làm việc bị thay đổi.", "success")
+    except Exception as exc:
+        app.logger.exception("Khôi phục cơ sở dữ liệu thất bại")
+        flash("Không thể khôi phục: " + str(exc), "error")
+    finally:
+        try:
+            if os.path.exists(candidate): os.remove(candidate)
+        except OSError: pass
+    return redirect(url_for("admin") + "#apis-panel")
 
 @app.get("/health")
 def health_check():
@@ -912,8 +1340,20 @@ def toggle_service(sid):
     c=conn(); c.execute("UPDATE services SET active=1-active WHERE id=?",(sid,)); c.commit()
     flash("Đã đổi trạng thái dịch vụ.", "success"); return redirect(url_for("admin"))
 
+def hourly_backup_worker():
+    """Check once a minute while the process is awake; snapshot once per UTC hour."""
+    while True:
+        try:
+            run_hourly_backup_if_due()
+            run_daily_full_site_backup_if_due()
+        except Exception:
+            app.logger.exception("Hourly backup worker error")
+        time.sleep(60)
+
+
 # Initialize the database when imported by Gunicorn as well as when run directly.
 init_db()
+threading.Thread(target=hourly_backup_worker, name="onsocial-hourly-backup", daemon=True).start()
 
 if __name__=="__main__":
     app.run(host="0.0.0.0",port=int(os.environ.get("PORT",5000)),debug=False)
