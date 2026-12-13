@@ -153,18 +153,39 @@ def init_db():
     if not c.execute("SELECT id FROM users WHERE username='admin'").fetchone():
         c.execute("INSERT INTO users(username,password_hash,role,balance,created_at) VALUES(?,?,?,?,?)",
           ("admin", generate_password_hash("ChangeMe123!"), "admin", 0, datetime.utcnow().isoformat()))
-    if not c.execute("SELECT id FROM services LIMIT 1").fetchone():
+    # One-time catalogue replacement for V14. Old rows are retained for order history,
+    # but hidden from the customer catalogue. The replacement catalogue contains
+    # legitimate ads, analytics, creator and community-management services only.
+    catalog_version = c.execute("SELECT value FROM app_settings WHERE key='service_catalog_version'").fetchone()
+    if not catalog_version or catalog_version[0] != '14':
+        c.execute("UPDATE services SET active=0")
         examples = [
-          ("facebook","Quảng bá trang và bài viết","Tiếp cận người dùng thật qua chiến dịch quảng cáo được phê duyệt.",0,1,1),
-          ("facebook","Phân tích tương tác thật","Đo lường lượt tiếp cận, tương tác và hiệu quả nội dung.",0,1,1),
-          ("instagram","Quảng bá Instagram","Tiếp cận người quan tâm thật qua quảng cáo và nội dung.",0,1,1),
-          ("instagram","Phân tích Instagram Insights","Tổng hợp dữ liệu từ tài khoản được ủy quyền.",0,1,1),
-          ("tiktok","Quảng bá video TikTok","Tiếp cận người xem thật qua chiến dịch quảng cáo.",0,1,1),
-          ("tiktok","Phân tích hiệu quả video","Theo dõi dữ liệu phân tích từ tài khoản được phép.",0,1,1),
-          ("telegram","Phát triển cộng đồng Telegram","Tư vấn quảng bá và phát triển thành viên tự nguyện.",0,1,1),
-          ("telegram","Quản lý bot và kênh","Quản lý kênh/nhóm qua bot được quản trị viên cấp quyền.",0,1,1),
+          ("facebook","Quảng bá bài viết Facebook (Meta Ads)","Thiết lập chiến dịch quảng cáo bài viết tiếp cận đối tượng thật; ngân sách và phạm vi được duyệt trước.",0,1,1000000),
+          ("facebook","Quảng bá Fanpage Facebook","Chiến dịch quảng cáo chính thức để tiếp cận người có khả năng quan tâm Trang.",0,1,1000000),
+          ("facebook","Quản lý bình luận và phản hồi Facebook","Theo dõi, phân loại và hỗ trợ phản hồi bình luận thật theo quyền được cấp.",0,1,100000),
+          ("facebook","Phân tích hiệu quả bài viết Facebook","Báo cáo lượt tiếp cận, tương tác và hiệu quả nội dung từ dữ liệu được phép.",0,1,100000),
+          ("facebook","Quản lý nội dung và livestream Facebook","Lập kế hoạch nội dung, điều phối và kiểm duyệt livestream.",0,1,100000),
+          ("facebook","Phát triển cộng đồng nhóm Facebook","Tư vấn nội quy, nội dung và hoạt động để phát triển thành viên tự nguyện.",0,1,100000),
+          ("instagram","Quảng bá bài viết Instagram","Chiến dịch quảng cáo chính thức cho bài đăng Instagram.",0,1,1000000),
+          ("instagram","Quảng bá Reels Instagram","Thiết lập quảng cáo Reels tiếp cận người xem thật.",0,1,1000000),
+          ("instagram","Chiến dịch Creator / Influencer Instagram","Kết nối nhà sáng tạo phù hợp và triển khai nội dung tài trợ minh bạch.",0,1,100000),
+          ("instagram","Quản lý Story và nội dung Instagram","Lập lịch, quản lý nội dung và tối ưu chất lượng Story.",0,1,100000),
+          ("instagram","Phân tích Instagram Insights","Tổng hợp dữ liệu tài khoản được chủ sở hữu ủy quyền.",0,1,100000),
+          ("instagram","Quản lý bình luận Instagram","Theo dõi và hỗ trợ phản hồi tương tác thật.",0,1,100000),
+          ("tiktok","Quảng cáo video TikTok (Spark Ads)","Quảng bá video qua công cụ quảng cáo TikTok được cấp quyền.",0,1,1000000),
+          ("tiktok","Quảng bá kênh TikTok","Tư vấn và triển khai chiến dịch tiếp cận người xem phù hợp.",0,1,1000000),
+          ("tiktok","Chiến dịch TikTok Creator","Hợp tác nhà sáng tạo nội dung và báo cáo kết quả chiến dịch.",0,1,100000),
+          ("tiktok","Quản lý bình luận video TikTok","Kiểm duyệt và hỗ trợ phản hồi bình luận thật.",0,1,100000),
+          ("tiktok","Phân tích hiệu quả video TikTok","Báo cáo dữ liệu lượt xem, thời lượng xem và hiệu quả nội dung.",0,1,100000),
+          ("tiktok","Quản lý livestream TikTok","Hỗ trợ kịch bản, kiểm duyệt và vận hành livestream.",0,1,100000),
+          ("telegram","Quảng bá kênh Telegram","Giới thiệu kênh tới cộng đồng phù hợp qua hình thức quảng bá minh bạch.",0,1,100000),
+          ("telegram","Phát triển thành viên Telegram tự nguyện","Tư vấn nội dung và hoạt động thu hút thành viên thật, tự nguyện.",0,1,100000),
+          ("telegram","Quản lý nhóm và kiểm duyệt Telegram","Thiết lập nội quy, phân quyền quản trị và kiểm duyệt cộng đồng.",0,1,100000),
+          ("telegram","Thiết lập Bot và tự động hóa quản trị","Cấu hình bot quản lý theo quyền quản trị viên cấp.",0,1,100000),
+          ("telegram","Tối ưu từ khóa kênh Telegram","Tư vấn nội dung, từ khóa và khả năng được tìm thấy của kênh.",0,1,100000),
         ]
         c.executemany("INSERT INTO services(platform,name,description,price,min_qty,max_qty) VALUES(?,?,?,?,?,?)", examples)
+        c.execute("INSERT INTO app_settings(key,value) VALUES('service_catalog_version','14') ON CONFLICT(key) DO UPDATE SET value='14'")
     c.commit(); c.close()
 
 def login_required(f):
@@ -190,7 +211,8 @@ def globals_():
 @app.route("/")
 def home():
     if not session.get("uid"):
-        return render_template("public_home.html")
+        # No separate pre-login landing page: open the service catalogue directly.
+        return redirect(url_for("buff"))
     c = conn()
     user = c.execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
     recent = c.execute("""SELECT o.*,s.name service_name,s.platform FROM orders o
@@ -523,11 +545,11 @@ def admin():
     finance=c.execute("""SELECT COUNT(*) order_count, COALESCE(SUM(total),0) revenue,
       COALESCE(SUM(unit_cost_snapshot*quantity),0) cost,
       COALESCE(SUM(total-unit_cost_snapshot*quantity),0) gross_profit
-      FROM orders WHERE status='approved'""").fetchone()
+      FROM orders o WHERE o.status='approved' AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=o.id AND r.status='approved')""").fetchone()
     finance_by_service=c.execute("""SELECT s.platform,s.name,COUNT(o.id) order_count,
       COALESCE(SUM(o.total),0) revenue,COALESCE(SUM(o.unit_cost_snapshot*o.quantity),0) cost,
       COALESCE(SUM(o.total-o.unit_cost_snapshot*o.quantity),0) profit
-      FROM orders o JOIN services s ON s.id=o.service_id WHERE o.status='approved'
+      FROM orders o JOIN services s ON s.id=o.service_id WHERE o.status='approved' AND NOT EXISTS (SELECT 1 FROM refund_requests r WHERE r.order_id=o.id AND r.status='approved')
       GROUP BY s.id ORDER BY revenue DESC LIMIT 100""").fetchall()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()

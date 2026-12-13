@@ -1,38 +1,26 @@
-# ON SOCIAL PRO V13 — Service Pricing, Provider API & Finance
+# ON SOCIAL PRO V14 — Catalogue, API, Pricing & Finance
 
-## Bản dựng dựa trên V10.2
-Giữ lại ứng dụng Flask và các luồng hiện có của V10.2: tài khoản, số dư, nạp tiền chờ Admin duyệt, danh mục dịch vụ, đơn hàng chờ duyệt, quảng cáo, App/Web, Telegram báo giá, quản trị, sổ giao dịch và yêu cầu hoàn tiền.
+## Các thay đổi V14
+- Bỏ trang giới thiệu ngoài riêng biệt. Khách mở trang gốc sẽ vào thẳng danh mục dịch vụ; Đăng nhập/Đăng ký vẫn nằm trên thanh đầu trang.
+- Thay danh mục cũ bằng danh mục dịch vụ quảng cáo chính thức, quản lý nội dung, phân tích và phát triển cộng đồng tự nguyện cho Facebook, Instagram, TikTok, Telegram.
+- Migration một lần: ẩn dịch vụ catalog cũ (không xóa dữ liệu vì còn liên kết lịch sử đơn), tạo catalog mới. Các đơn cũ vẫn giữ tham chiếu.
+- Mỗi nền tảng có trang chi tiết; danh sách dịch vụ nằm trong đúng ô chọn dịch vụ. Chọn mục nào mới mở chi tiết mục đó.
+- Admin có khu vực quản lý nhà cung cấp API, token mã hóa phía máy chủ, ánh xạ dịch vụ/SERVER, giá nhập, giá niêm yết, min/max, công nợ.
+- Bảng tài chính tính doanh thu, giá vốn và lợi nhuận gộp từ đơn được duyệt, loại trừ đơn đã hoàn tiền.
+- Không ghi nhận nhà cung cấp là đã kết nối nếu chưa xác minh bằng tài liệu API và kiểm thử thực tế.
 
-## Bản cập nhật V13 (từ V12)
-- Danh mục từng nền tảng dùng một ô chọn dịch vụ; chọn dịch vụ mới hiển thị chi tiết tương ứng.
-- Bổ sung cấu hình nhiều máy chủ/gói theo từng dịch vụ, gắn nhà cung cấp, mã máy chủ, giá nhập, giá niêm yết và giới hạn riêng.
-- Bổ sung báo cáo doanh thu, giá vốn và lợi nhuận gộp ước tính theo đơn đã được Admin duyệt.
-- Đơn mới lưu ảnh chụp giá bán, giá vốn và mã máy chủ tại thời điểm tạo để giữ lịch sử tính toán khi Admin đổi bảng giá. Đơn cũ được bổ sung giá vốn theo cấu hình hiện tại khi chạy migration nên báo cáo lịch sử có thể là ước tính.
-- Có migration bổ sung cột cho cơ sở dữ liệu V12 hiện hữu.
-- Giữ mục cấu hình API nhà cung cấp đã có; token mã hóa phía máy chủ. Lưu cấu hình không có nghĩa API đã được kiểm thử hoặc tự động gửi đơn.
+## Giới hạn triển khai
+- Không triển khai dịch vụ tạo lượt thích, theo dõi, bình luận, chia sẻ, lượt xem hoặc thành viên giả. Catalog thay thế bằng quảng cáo chính thức, creator campaigns, quản lý nội dung, phân tích và tăng trưởng cộng đồng thật.
+- Cấu hình API hiện lưu thông tin bảo mật; chưa tự gửi tác vụ tới nhà cung cấp nếu chưa viết adapter theo tài liệu API và kiểm thử.
+- OTP SMS cần nhà cung cấp SMS riêng.
 
-## Thay đổi trong V12
-- Trang `/` mở trang giới thiệu công khai khi khách chưa đăng nhập; thành viên đăng nhập vẫn vào bảng tổng quan cũ.
-- Khách có thể xem trước Trang chủ, Dịch vụ, từng nền tảng, Quảng cáo, App/Web và Top Telegram.
-- Đăng nhập/Đăng ký nằm ở góc trên bên phải; không đặt các liên kết xác thực trong menu dịch vụ.
-- Bỏ hoàn toàn thanh điều hướng dưới cùng.
-- Làm mới header, landing page, thẻ dịch vụ, bố cục biểu mẫu và responsive cho màn hình nhỏ; bổ sung thanh thông báo chế độ xem trước.
-- Các thao tác gửi yêu cầu từ khách được chặn và yêu cầu đăng nhập. Trang nạp tiền, tài khoản và quản trị vẫn yêu cầu đăng nhập theo quyền.
-
-## Triển khai Render
-- Build command: `pip install -r requirements.txt`
-- Start command: `gunicorn app:app`
-- Thiết lập `SECRET_KEY` mạnh trong Environment.
-- Dùng persistent disk hoặc PostgreSQL để bảo toàn dữ liệu. Sao lưu database trước khi thay phiên bản.
-- Đổi mật khẩu admin mặc định ngay sau khi cài đặt nếu tài khoản mặc định đang tồn tại.
-
-## Tình trạng tích hợp
-- Duyệt nạp tiền, quản lý số dư, ledger, hoàn tiền và quản lý yêu cầu là các luồng nội bộ trong Flask.
-- Cấu hình nhà cung cấp API chưa đồng nghĩa với kết nối hoặc gửi lệnh thật; không có nhà cung cấp nào được xác minh trong bản này.
-- Không tự động tạo lượt theo dõi, lượt thích, bình luận, chia sẻ hoặc thành viên giả. Các mục tăng trưởng hướng tới quảng cáo, phân tích và phát triển cộng đồng tự nguyện.
-- OTP SMS chưa hoạt động nếu chưa cấu hình nhà cung cấp SMS.
+## Triển khai
+- Build: `pip install -r requirements.txt`
+- Start: `gunicorn app:app`
+- Thiết lập `SECRET_KEY` mạnh và persistent disk cho SQLite hoặc chuyển sang PostgreSQL.
+- Sao lưu cơ sở dữ liệu trước khi nâng cấp. Đổi mật khẩu Admin mặc định ngay sau lần đăng nhập đầu tiên.
 
 ## Kiểm thử
-- `app.py` đã qua kiểm tra cú pháp Python (`py_compile`).
-- `app.py` đã qua kiểm tra cú pháp Python; schema SQLite và cấu trúc template Jinja đã được kiểm tra tĩnh.
-- Chưa chạy được Flask test client trong môi trường đóng gói vì Flask chưa được cài sẵn. Hãy triển khai staging trước khi thay website đang hoạt động và kiểm tra đăng nhập, phân quyền, nạp tiền, đơn hàng, hoàn tiền, dữ liệu bền vững và giao diện trên điện thoại.
+- Chạy `python -m py_compile app.py`.
+- Kiểm tra render template bằng Flask test client sau khi cài `requirements.txt`.
+- Kiểm thử staging các luồng đăng nhập, nạp tiền, số dư, đặt yêu cầu, duyệt, hoàn tiền và báo cáo trước khi đưa production.
