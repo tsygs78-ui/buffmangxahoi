@@ -173,8 +173,9 @@ def globals_():
     return {"platforms": PLATFORMS, "current_year": datetime.now().year}
 
 @app.route("/")
-@login_required
 def home():
+    if not session.get("uid"):
+        return render_template("public_home.html")
     c = conn()
     user = c.execute("SELECT * FROM users WHERE id=?", (session["uid"],)).fetchone()
     recent = c.execute("""SELECT o.*,s.name service_name,s.platform FROM orders o
@@ -310,13 +311,14 @@ def admin_deposit(did,action):
     c.commit(); flash(msg,"success"); return redirect(url_for("admin")+"#deposit-management")
 
 @app.route("/buff")
-@login_required
 def buff():
     return render_template("buff.html")
 
 @app.route("/campaign", methods=["GET", "POST"])
-@login_required
 def campaign():
+    if request.method == "POST" and not session.get("uid"):
+        flash("Vui lòng đăng nhập để gửi yêu cầu chiến dịch.", "error")
+        return redirect(url_for("login", next=url_for("campaign")))
     c=conn()
     if request.method == "POST":
         platform=request.form.get("platform", "")
@@ -332,12 +334,14 @@ def campaign():
             c.execute("INSERT INTO promotion_requests(user_id,platform,objective,target_url,audience,budget,note,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",(session["uid"],platform,objective,target,audience,budget,note,now,now))
             c.commit(); flash("Đã gửi yêu cầu chiến dịch. Admin sẽ tư vấn mục tiêu, dự toán và xác nhận trước khi chạy quảng cáo.","success")
             return redirect(url_for("campaign"))
-    requests=c.execute("SELECT * FROM promotion_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
+    requests=c.execute("SELECT * FROM promotion_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall() if session.get("uid") else []
     return render_template("campaign.html",requests=requests)
 
 @app.route("/app-web", methods=["GET", "POST"])
-@login_required
 def app_web():
+    if request.method == "POST" and not session.get("uid"):
+        flash("Vui lòng đăng nhập để gửi yêu cầu App/Web.", "error")
+        return redirect(url_for("login", next=url_for("app_web")))
     if request.method == "POST":
         typ=request.form.get("request_type", "").strip()
         desc=request.form.get("description", "").strip()[:2000]
@@ -347,12 +351,14 @@ def app_web():
         else:
             conn().execute("INSERT INTO app_requests(user_id,request_type,description,budget,created_at) VALUES(?,?,?,?,?)",(session["uid"],typ,desc,budget,datetime.utcnow().isoformat()))
             conn().commit(); flash("Đã gửi yêu cầu. Bộ phận hỗ trợ sẽ liên hệ báo giá.","success"); return redirect(url_for("app_web"))
-    rows=conn().execute("SELECT * FROM app_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall()
+    rows=conn().execute("SELECT * FROM app_requests WHERE user_id=? ORDER BY id DESC LIMIT 30",(session["uid"],)).fetchall() if session.get("uid") else []
     return render_template("app_web.html",requests=rows)
 
 @app.route("/telegram-keywords", methods=["GET", "POST"])
-@login_required
 def telegram_keywords():
+    if request.method == "POST" and not session.get("uid"):
+        flash("Vui lòng đăng nhập để gửi yêu cầu báo giá.", "error")
+        return redirect(url_for("login", next=url_for("telegram_keywords")))
     c=conn()
     if request.method == "POST":
         keyword=request.form.get("keyword", "").strip()[:120]
@@ -364,7 +370,7 @@ def telegram_keywords():
             c.execute("INSERT INTO telegram_keyword_requests(user_id,keyword,target_url,description,created_at) VALUES(?,?,?,?,?)", (session["uid"],keyword,target,description,datetime.utcnow().isoformat()))
             c.commit(); flash("Đã gửi từ khóa. Admin sẽ xem xét và gửi báo giá; chưa trừ số dư.", "success")
             return redirect(url_for("telegram_keywords"))
-    rows=c.execute("SELECT * FROM telegram_keyword_requests WHERE user_id=? ORDER BY id DESC",(session["uid"],)).fetchall()
+    rows=c.execute("SELECT * FROM telegram_keyword_requests WHERE user_id=? ORDER BY id DESC",(session["uid"],)).fetchall() if session.get("uid") else []
     return render_template("telegram_keywords.html", requests=rows)
 
 @app.route("/telegram-keywords/<int:rid>/accept", methods=["POST"])
@@ -419,11 +425,10 @@ def account():
     return render_template("account.html",user=user,deposits=deposits,ledger=ledger,campaigns=campaigns,orders=orders,refund_by_order=refund_by_order)
 
 @app.route("/platform/<key>")
-@login_required
 def platform(key):
     if key not in PLATFORMS: return "Not found",404
     services=conn().execute("SELECT * FROM services WHERE platform=? AND active=1 ORDER BY id DESC",(key,)).fetchall()
-    upgrades=conn().execute("SELECT * FROM upgrade_requests WHERE user_id=? AND platform=? ORDER BY id DESC",(session["uid"],key)).fetchall()
+    upgrades=conn().execute("SELECT * FROM upgrade_requests WHERE user_id=? AND platform=? ORDER BY id DESC",(session["uid"],key)).fetchall() if session.get("uid") else []
     return render_template("platform.html", key=key, services=services, upgrades=upgrades)
 
 @app.route("/order",methods=["POST"])
