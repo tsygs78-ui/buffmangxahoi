@@ -66,7 +66,9 @@ def init_db():
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
       service_id INTEGER NOT NULL REFERENCES services(id), target TEXT NOT NULL,
       quantity INTEGER NOT NULL, total INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-      note TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      note TEXT DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      unit_price_snapshot INTEGER NOT NULL DEFAULT 0, unit_cost_snapshot INTEGER NOT NULL DEFAULT 0,
+      server_code_snapshot TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS upgrade_requests(
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
@@ -79,6 +81,14 @@ def init_db():
       base_url TEXT NOT NULL, api_style TEXT NOT NULL DEFAULT 'custom',
       api_token_enc TEXT NOT NULL DEFAULT '', notes TEXT DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 0, connection_state TEXT NOT NULL DEFAULT 'not_configured',
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS service_servers(
+      id INTEGER PRIMARY KEY, service_id INTEGER NOT NULL REFERENCES services(id),
+      provider_id INTEGER REFERENCES api_providers(id), server_code TEXT NOT NULL,
+      title TEXT NOT NULL, description TEXT DEFAULT '', cost_price INTEGER NOT NULL DEFAULT 0,
+      sale_price INTEGER NOT NULL DEFAULT 0, min_qty INTEGER NOT NULL DEFAULT 1,
+      max_qty INTEGER NOT NULL DEFAULT 10000, active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
@@ -127,6 +137,11 @@ def init_db():
     service_columns = {row[1] for row in c.execute("PRAGMA table_info(services)").fetchall()}
     for col, definition in [("cost_price", "INTEGER NOT NULL DEFAULT 0"), ("provider_service_code", "TEXT NOT NULL DEFAULT ''"), ("category", "TEXT NOT NULL DEFAULT 'general'")]:
         if col not in service_columns: c.execute(f"ALTER TABLE services ADD COLUMN {col} {definition}")
+    order_columns = {row[1] for row in c.execute("PRAGMA table_info(orders)").fetchall()}
+    for col, definition in [("unit_price_snapshot", "INTEGER NOT NULL DEFAULT 0"), ("unit_cost_snapshot", "INTEGER NOT NULL DEFAULT 0"), ("server_code_snapshot", "TEXT NOT NULL DEFAULT ''")]:
+        if col not in order_columns: c.execute(f"ALTER TABLE orders ADD COLUMN {col} {definition}")
+    c.execute("UPDATE orders SET unit_price_snapshot=CAST(total / CASE WHEN quantity>0 THEN quantity ELSE 1 END AS INTEGER) WHERE unit_price_snapshot=0 AND total>0")
+    c.execute("UPDATE orders SET unit_cost_snapshot=COALESCE((SELECT cost_price FROM services WHERE services.id=orders.service_id),0) WHERE unit_cost_snapshot=0")
     user_columns = {row[1] for row in c.execute("PRAGMA table_info(users)").fetchall()}
     if "phone" not in user_columns:
         c.execute("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
@@ -428,18 +443,28 @@ def account():
 def platform(key):
     if key not in PLATFORMS: return "Not found",404
     services=conn().execute("SELECT * FROM services WHERE platform=? AND active=1 ORDER BY id DESC",(key,)).fetchall()
+    server_rows=conn().execute("SELECT ss.*,p.name provider_name FROM service_servers ss LEFT JOIN api_providers p ON p.id=ss.provider_id WHERE ss.active=1 AND ss.service_id IN (SELECT id FROM services WHERE platform=? AND active=1) ORDER BY ss.id",(key,)).fetchall()
+    servers_by_service={}
+    for row in server_rows: servers_by_service.setdefault(row["service_id"],[]).append(row)
     upgrades=conn().execute("SELECT * FROM upgrade_requests WHERE user_id=? AND platform=? ORDER BY id DESC",(session["uid"],key)).fetchall() if session.get("uid") else []
-    return render_template("platform.html", key=key, services=services, upgrades=upgrades)
+    return render_template("platform.html", key=key, services=services, upgrades=upgrades, servers_by_service=servers_by_service)
 
 @app.route("/order",methods=["POST"])
 @login_required
 def order():
     sid=request.form.get("service_id",type=int); qty=request.form.get("quantity",type=int)
+    server_id=request.form.get("server_id",type=int)
     target=request.form.get("target","").strip()
-    s=conn().execute("SELECT * FROM services WHERE id=? AND active=1",(sid,)).fetchone() if sid else None
-    if not s or not target.startswith(("https://", "http://")) or not qty or qty<s["min_qty"] or qty>s["max_qty"]:
+    c=conn()
+    s=c.execute("SELECT * FROM services WHERE id=? AND active=1",(sid,)).fetchone() if sid else None
+    server=c.execute("SELECT * FROM service_servers WHERE id=? AND service_id=? AND active=1",(server_id,sid)).fetchone() if server_id and sid else None
+    min_qty=server["min_qty"] if server else (s["min_qty"] if s else 1)
+    max_qty=server["max_qty"] if server else (s["max_qty"] if s else 0)
+    unit_price=server["sale_price"] if server else (s["price"] if s else 0)
+    unit_cost=server["cost_price"] if server else (s["cost_price"] if s else 0)
+    if not s or (server_id and not server) or not target.startswith(("https://", "http://")) or not qty or qty<min_qty or qty>max_qty:
         flash("Thông tin đơn chưa hợp lệ.", "error"); return redirect(request.referrer or url_for("home"))
-    total=s["price"]*qty
+    total=unit_price*qty
     c=conn(); c.execute("BEGIN IMMEDIATE")
     u=c.execute("SELECT balance FROM users WHERE id=?",(session["uid"],)).fetchone()
     if total>u["balance"]:
@@ -447,8 +472,8 @@ def order():
         return redirect(request.referrer or url_for("home"))
     now=datetime.utcnow().isoformat()
     c.execute("UPDATE users SET balance=balance-? WHERE id=?",(total,session["uid"]))
-    c.execute("INSERT INTO orders(user_id,service_id,target,quantity,total,status,created_at,updated_at) VALUES(?,?,?,?,?,'pending',?,?)",
-              (session["uid"],sid,target,qty,total,now,now))
+    c.execute("INSERT INTO orders(user_id,service_id,target,quantity,total,status,created_at,updated_at,unit_price_snapshot,unit_cost_snapshot,server_code_snapshot) VALUES(?,?,?,?,?,'pending',?,?,?,?,?)",
+              (session["uid"],sid,target,qty,total,now,now,unit_price,unit_cost,(server["server_code"] if server else "Mặc định")))
     c.execute("INSERT INTO ledger(user_id,amount,kind,memo,created_at) VALUES(?,?,?,?,?)",
               (session["uid"],-total,"hold","Giữ tiền chờ duyệt đơn",now))
     c.commit(); flash("Đã gửi đơn. Số dư được giữ trong lúc chờ Admin duyệt.", "success")
@@ -488,19 +513,29 @@ def admin():
     upgrades=c.execute("""SELECT r.*,u.username FROM upgrade_requests r JOIN users u ON u.id=r.user_id
       ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 100""").fetchall()
     services=c.execute("SELECT * FROM services ORDER BY platform,id DESC").fetchall()
+    service_servers=c.execute("SELECT ss.*,s.name service_name,p.name provider_name FROM service_servers ss JOIN services s ON s.id=ss.service_id LEFT JOIN api_providers p ON p.id=ss.provider_id ORDER BY ss.id DESC").fetchall()
     promotions=c.execute("SELECT p.*,u.username FROM promotion_requests p JOIN users u ON u.id=p.user_id ORDER BY CASE WHEN p.status='pending' THEN 0 ELSE 1 END,p.id DESC LIMIT 150").fetchall()
     app_requests=c.execute("SELECT a.*,u.username FROM app_requests a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100").fetchall()
     keyword_requests=c.execute("SELECT k.*,u.username FROM telegram_keyword_requests k JOIN users u ON u.id=k.user_id ORDER BY CASE WHEN k.status='pending' THEN 0 ELSE 1 END,k.id DESC LIMIT 150").fetchall()
     payables=c.execute("SELECT * FROM supplier_payables ORDER BY id DESC LIMIT 100").fetchall()
     refund_requests=c.execute("SELECT r.*,u.username,o.total order_total,o.target FROM refund_requests r JOIN users u ON u.id=r.user_id JOIN orders o ON o.id=r.order_id ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 150").fetchall()
     totals=c.execute("SELECT COUNT(*) orders,COALESCE(SUM(total),0) volume FROM orders").fetchone()
+    finance=c.execute("""SELECT COUNT(*) order_count, COALESCE(SUM(total),0) revenue,
+      COALESCE(SUM(unit_cost_snapshot*quantity),0) cost,
+      COALESCE(SUM(total-unit_cost_snapshot*quantity),0) gross_profit
+      FROM orders WHERE status='approved'""").fetchone()
+    finance_by_service=c.execute("""SELECT s.platform,s.name,COUNT(o.id) order_count,
+      COALESCE(SUM(o.total),0) revenue,COALESCE(SUM(o.unit_cost_snapshot*o.quantity),0) cost,
+      COALESCE(SUM(o.total-o.unit_cost_snapshot*o.quantity),0) profit
+      FROM orders o JOIN services s ON s.id=o.service_id WHERE o.status='approved'
+      GROUP BY s.id ORDER BY revenue DESC LIMIT 100""").fetchall()
     pending=c.execute("SELECT COUNT(*) n FROM orders WHERE status='pending'").fetchone()["n"]
     providers=c.execute("SELECT id,name,platform,base_url,api_style,notes,enabled,connection_state,created_at,updated_at,CASE WHEN api_token_enc!='' THEN 1 ELSE 0 END has_token FROM api_providers ORDER BY id DESC").fetchall()
     c.execute("UPDATE deposits SET status='expired' WHERE status='pending' AND expires_at IS NOT NULL AND expires_at<=?",(datetime.utcnow().isoformat(),))
     c.commit()
     deposits=c.execute("SELECT d.*,u.username,a.username admin_username FROM deposits d JOIN users u ON u.id=d.user_id LEFT JOIN users a ON a.id=d.admin_id ORDER BY CASE WHEN d.status='pending' THEN 0 ELSE 1 END,d.id DESC LIMIT 150").fetchall()
     bank={r["key"]:r["value"] for r in c.execute("SELECT key,value FROM app_settings").fetchall()}
-    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests)
+    return render_template("admin.html",users=users,orders=orders,upgrades=upgrades,services=services,totals=totals,pending=pending,providers=providers,deposits=deposits,bank=bank,promotions=promotions,app_requests=app_requests,keyword_requests=keyword_requests,payables=payables,refund_requests=refund_requests,finance=finance,finance_by_service=finance_by_service,service_servers=service_servers)
 
 @app.route("/admin/api-provider",methods=["POST"])
 @login_required
@@ -732,6 +767,44 @@ def update_service(sid):
         c=conn(); c.execute("UPDATE services SET name=?,price=?,cost_price=?,min_qty=?,max_qty=?,provider_service_code=? WHERE id=?",(name,price,cost,mn,mx,code,sid)); c.commit()
         flash("Đã cập nhật giá bán, giá vốn, giới hạn và mã dịch vụ.", "success")
     return redirect(url_for("admin")+"#members-panel")
+
+@app.route("/admin/service-server",methods=["POST"])
+@login_required
+@admin_required
+def add_service_server():
+    sid=request.form.get("service_id",type=int); pid=request.form.get("provider_id",type=int)
+    code=request.form.get("server_code","").strip()[:80]; title=request.form.get("title","").strip()[:120]
+    cost=request.form.get("cost_price",type=int); sale=request.form.get("sale_price",type=int)
+    mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    service=conn().execute("SELECT id FROM services WHERE id=?",(sid,)).fetchone() if sid else None
+    if not service or not code or not title or cost is None or sale is None or cost<0 or sale<0 or mn is None or mx is None or mn<1 or mx<mn:
+        flash("Thông tin máy chủ / bảng giá không hợp lệ.","error")
+    else:
+        now=datetime.utcnow().isoformat()
+        conn().execute("INSERT INTO service_servers(service_id,provider_id,server_code,title,description,cost_price,sale_price,min_qty,max_qty,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(sid,pid or None,code,title,request.form.get("description","")[:300],cost,sale,mn,mx,now,now))
+        conn().commit(); flash("Đã thêm máy chủ và bảng giá cho dịch vụ.","success")
+    return redirect(url_for("admin")+"#apis-panel")
+
+@app.route("/admin/service-server/<int:server_id>/update",methods=["POST"])
+@login_required
+@admin_required
+def update_service_server(server_id):
+    code=request.form.get("server_code","").strip()[:80]; title=request.form.get("title","").strip()[:120]
+    cost=request.form.get("cost_price",type=int); sale=request.form.get("sale_price",type=int)
+    mn=request.form.get("min_qty",type=int); mx=request.form.get("max_qty",type=int)
+    if not code or not title or cost is None or sale is None or cost<0 or sale<0 or mn is None or mx is None or mn<1 or mx<mn:
+        flash("Bảng giá máy chủ không hợp lệ.","error")
+    else:
+        c=conn(); c.execute("UPDATE service_servers SET server_code=?,title=?,cost_price=?,sale_price=?,min_qty=?,max_qty=?,updated_at=? WHERE id=?",(code,title,cost,sale,mn,mx,datetime.utcnow().isoformat(),server_id)); c.commit()
+        flash("Đã cập nhật bảng giá máy chủ.","success")
+    return redirect(url_for("admin")+"#apis-panel")
+
+@app.route("/admin/service-server/<int:server_id>/toggle",methods=["POST"])
+@login_required
+@admin_required
+def toggle_service_server(server_id):
+    c=conn(); c.execute("UPDATE service_servers SET active=1-active,updated_at=? WHERE id=?",(datetime.utcnow().isoformat(),server_id)); c.commit()
+    flash("Đã đổi trạng thái máy chủ.","success"); return redirect(url_for("admin")+"#apis-panel")
 
 @app.route("/admin/service/<int:sid>/toggle",methods=["POST"])
 @login_required
