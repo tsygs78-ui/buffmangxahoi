@@ -119,3 +119,12 @@ a{transition:color .15s,background .15s,border-color .15s}img,svg,video{max-widt
 
 /* V13 service selector and collapsed service detail */
 [hidden]{display:none!important}.service-picker-card{padding:18px;margin:14px 0 18px}.service-picker-card select{width:100%;min-height:46px;border:1px solid #d8e1e9;border-radius:11px;background:#fff;color:#172033;padding:10px 12px;font:inherit}.service-detail-list{display:block}.service-detail{margin:12px 0}.service-detail .upgrade-form{margin-top:15px}
+
+/* V15 order builder */
+.order-help{margin:10px 0;padding:12px 14px;border:1px solid #e5e7eb;border-radius:12px;background:#f8fafc;color:#475569;font-size:13px}
+.order-help summary{cursor:pointer;font-weight:700;color:#334155}
+.order-help p{margin:9px 0 0;line-height:1.6}
+.order-total-box{display:grid;gap:10px;margin:16px 0;padding:15px;border:1px solid #e2e8f0;border-radius:14px;background:#f8fafc}
+.order-total-box>div{display:flex;justify-content:space-between;gap:12px;color:#475569;font-size:14px}
+.order-total-box .grand-total{padding-top:10px;border-top:1px solid #dbe2ea;color:#0f172a;font-weight:800;font-size:16px}
+.order-total-box b{font-variant-numeric:tabular-nums}
